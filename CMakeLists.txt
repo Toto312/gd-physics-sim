@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
@@ -26,7 +27,7 @@ target_include_directories(gd_sim PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(gd_sim PUBLIC ZLIB::ZLIB)
+target_link_libraries(gd_sim PUBLIC ZLIB::ZLIB Threads::Threads)
 
 target_compile_options(gd_sim PRIVATE -Wall -Wextra -Wpedantic)
 

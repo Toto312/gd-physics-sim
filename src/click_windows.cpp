@@ -1,9 +1,11 @@
 #include "gd/click_windows.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <thread>
 #include <unordered_map>
 
 namespace gd {
@@ -179,109 +181,149 @@ ClickWindowReport analyzeClickWindows(
     }
     int survivalTargetTick = report.baselineSurvived ? report.baselineTicks : std::max(0, report.baselineTicks - 1);
 
-    // Helper: test moving input idx by delta from its saved checkpoint
-    auto survivesWithShift = [&](size_t idx, int newTick) -> bool {
-        int ckTick = inputCheckpointTick[idx];
-        auto ckIt = checkpoints.find(ckTick);
-        if (ckIt == checkpoints.end()) {
-            return false;
+    // 3) Sweep earliest & latest valid tick for every target input (parallel across CPU cores)
+    std::vector<size_t> activeTargets;
+    activeTargets.reserve(targetIndices.size());
+    for (size_t idx : targetIndices) {
+        if (baseInputs[idx].tick < survivalTargetTick) {
+            activeTargets.push_back(idx);
         }
+    }
 
-        std::vector<InputEvent> modInputs = baseInputs;
-        int delta = newTick - modInputs[idx].tick;
-        modInputs[idx].tick = newTick;
-        if (options.shiftPair && modInputs[idx].isPush) {
-            int relIdx = findMatchingRelease(baseInputs, idx);
-            if (relIdx >= 0) {
-                modInputs[static_cast<size_t>(relIdx)].tick = std::max(newTick + 1, modInputs[static_cast<size_t>(relIdx)].tick + delta);
-            }
-        }
-        std::stable_sort(modInputs.begin(), modInputs.end(), [](const InputEvent& a, const InputEvent& b) {
-            return a.tick < b.tick;
-        });
+    report.windows.resize(activeTargets.size());
+    unsigned int hwThreads = std::thread::hardware_concurrency();
+    size_t numWorkers = std::min<size_t>(
+        activeTargets.size(),
+        std::max<size_t>(1, hwThreads > 0 ? hwThreads : 1)
+    );
+    // Avoid thread overhead for tiny synthetic tests
+    if (activeTargets.size() < 8) {
+        numWorkers = 1;
+    }
 
-        sim.setInputs(modInputs);
-        SimulationState st = ckIt->second;
-        st.nextInputIdx = firstInputIndexAtOrAfter(modInputs, st.tickIndex);
-        sim.restoreState(st);
+    std::atomic<size_t> nextJob{0};
 
-        int endTick = survivalTargetTick;
-        if (options.lookaheadTicks > 0) {
-            endTick = std::min(survivalTargetTick, newTick + options.lookaheadTicks);
-        }
+    auto workerFn = [&]() {
+        Simulation workerSim(level);
+        std::vector<InputEvent> modInputs;
+        modInputs.reserve(baseInputs.size());
 
-        while (sim.tickIndex() < endTick) {
-            sim.stepTick();
-            if (sim.isDead()) {
+        auto survivesWithShift = [&](size_t idx, int newTick) -> bool {
+            int ckTick = inputCheckpointTick.at(idx);
+            auto ckIt = checkpoints.find(ckTick);
+            if (ckIt == checkpoints.end()) {
                 return false;
             }
-            if (!level.isPlatformer && levelEndX > 400.0f && sim.player1().position.x >= levelEndX) {
-                return true;
+
+            modInputs = baseInputs;
+            int delta = newTick - modInputs[idx].tick;
+            modInputs[idx].tick = newTick;
+            if (options.shiftPair && modInputs[idx].isPush) {
+                int relIdx = findMatchingRelease(baseInputs, idx);
+                if (relIdx >= 0) {
+                    modInputs[static_cast<size_t>(relIdx)].tick =
+                        std::max(newTick + 1, modInputs[static_cast<size_t>(relIdx)].tick + delta);
+                }
             }
+            std::stable_sort(modInputs.begin(), modInputs.end(), [](const InputEvent& a, const InputEvent& b) {
+                return a.tick < b.tick;
+            });
+
+            workerSim.setInputs(modInputs);
+            SimulationState st = ckIt->second;
+            st.nextInputIdx = firstInputIndexAtOrAfter(modInputs, st.tickIndex);
+            workerSim.restoreState(st);
+
+            int endTick = survivalTargetTick;
+            if (options.lookaheadTicks > 0) {
+                endTick = std::min(survivalTargetTick, newTick + options.lookaheadTicks);
+            }
+
+            while (workerSim.tickIndex() < endTick) {
+                workerSim.stepTick();
+                if (workerSim.isDead()) {
+                    return false;
+                }
+                if (!level.isPlatformer && levelEndX > 400.0f && workerSim.player1().position.x >= levelEndX) {
+                    return true;
+                }
+            }
+            return !workerSim.isDead();
+        };
+
+        while (true) {
+            size_t job = nextJob.fetch_add(1, std::memory_order_relaxed);
+            if (job >= activeTargets.size()) {
+                break;
+            }
+            size_t idx = activeTargets[job];
+
+            ClickWindow cw;
+            cw.inputIndex = idx;
+            cw.originalTick = baseInputs[idx].tick;
+            cw.isPush = baseInputs[idx].isPush;
+            cw.button = baseInputs[idx].button;
+            cw.isPlayer2 = baseInputs[idx].isPlayer2;
+            if (auto it = inputSnaps.find(idx); it != inputSnaps.end()) {
+                cw.playerX = it->second.x;
+                cw.playerY = it->second.y;
+                cw.mode = it->second.mode;
+                cw.upsideDown = it->second.upsideDown;
+            }
+
+            int loBound = inputMinTick.at(idx);
+            int hiBound = inputMaxTick.at(idx);
+            cw.earliestTick = cw.originalTick;
+            cw.latestTick = cw.originalTick;
+
+            for (int t = cw.originalTick - 1; t >= loBound; --t) {
+                if (survivesWithShift(idx, t)) {
+                    cw.earliestTick = t;
+                } else {
+                    break;
+                }
+            }
+            if (cw.earliestTick == cw.originalTick - options.maxSearchTicks && loBound == cw.earliestTick) {
+                cw.unboundedEarly = true;
+            }
+
+            for (int t = cw.originalTick + 1; t <= hiBound; ++t) {
+                if (survivesWithShift(idx, t)) {
+                    cw.latestTick = t;
+                } else {
+                    break;
+                }
+            }
+            if (cw.latestTick == cw.originalTick + options.maxSearchTicks && hiBound == cw.latestTick) {
+                cw.unboundedLate = true;
+            }
+
+            report.windows[job] = cw;
         }
-        return !sim.isDead();
     };
 
-    // 3) Sweep earliest & latest valid tick for every target input
+    if (numWorkers <= 1) {
+        workerFn();
+    } else {
+        std::vector<std::thread> threads;
+        threads.reserve(numWorkers);
+        for (size_t w = 0; w < numWorkers; ++w) {
+            threads.emplace_back(workerFn);
+        }
+        for (auto& th : threads) {
+            th.join();
+        }
+    }
+
     report.tightestWindowTicks = std::numeric_limits<int>::max();
-    report.windows.reserve(targetIndices.size());
-
-    for (size_t idx : targetIndices) {
-        if (baseInputs[idx].tick >= survivalTargetTick) {
-            continue;
-        }
-
-        ClickWindow cw;
-        cw.inputIndex = idx;
-        cw.originalTick = baseInputs[idx].tick;
-        cw.isPush = baseInputs[idx].isPush;
-        cw.button = baseInputs[idx].button;
-        cw.isPlayer2 = baseInputs[idx].isPlayer2;
-        if (auto it = inputSnaps.find(idx); it != inputSnaps.end()) {
-            cw.playerX = it->second.x;
-            cw.playerY = it->second.y;
-            cw.mode = it->second.mode;
-            cw.upsideDown = it->second.upsideDown;
-        }
-
-        int loBound = inputMinTick[idx];
-        int hiBound = inputMaxTick[idx];
-        cw.earliestTick = cw.originalTick;
-        cw.latestTick = cw.originalTick;
-
-        // Backward sweep
-        for (int t = cw.originalTick - 1; t >= loBound; --t) {
-            if (survivesWithShift(idx, t)) {
-                cw.earliestTick = t;
-            } else {
-                break;
-            }
-        }
-        if (cw.earliestTick == cw.originalTick - options.maxSearchTicks && loBound == cw.earliestTick) {
-            cw.unboundedEarly = true;
-        }
-
-        // Forward sweep
-        for (int t = cw.originalTick + 1; t <= hiBound; ++t) {
-            if (survivesWithShift(idx, t)) {
-                cw.latestTick = t;
-            } else {
-                break;
-            }
-        }
-        if (cw.latestTick == cw.originalTick + options.maxSearchTicks && hiBound == cw.latestTick) {
-            cw.unboundedLate = true;
-        }
-
+    for (const auto& cw : report.windows) {
         int w = cw.windowTicks();
         if (cw.isFramePerfect240()) ++report.framePerfects240;
         if (cw.isFramePerfect60())  ++report.framePerfects60;
         if (w < report.tightestWindowTicks) {
             report.tightestWindowTicks = w;
-            report.tightestInputIndex = idx;
+            report.tightestInputIndex = cw.inputIndex;
         }
-
-        report.windows.push_back(cw);
     }
 
     if (report.windows.empty()) {

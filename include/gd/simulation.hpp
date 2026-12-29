@@ -134,6 +134,7 @@ struct SimulationState {
     std::unordered_set<int> triggeredIds;
 
     std::vector<DynamicObjectState> dynamicObjects;
+    std::vector<size_t> dirtyLastPosIndices;
     std::vector<size_t> brokenIndices;
     std::vector<size_t> toggledOffIndices;
 };
@@ -218,7 +219,8 @@ private:
     std::vector<GameObject> objects_; // Live mutable copy of level_.objects (updated by Move/Rotate/Toggle)
     std::unordered_map<int64_t, std::vector<size_t>> spatialGrid_; // Static objects per 100x100 section
     std::unordered_map<int, std::vector<size_t>> groupObjects_;    // O(|G|) lookup per group ID
-    std::vector<size_t> dynamicIndices_;                           // Objects moved or rotated by triggers
+    std::vector<size_t> dynamicIndices_;                           // Non-trigger objects moved or rotated by triggers
+    std::vector<size_t> movableTriggerIndices_;                    // X-line/spawn triggers moved or rotated by triggers
     std::vector<size_t> xLineTriggerIndices_;                      // Non-touch, non-spawn triggers
     std::vector<size_t> dirtyLastPosIndices_;                      // Objects whose lastPosition needs sync next tick
     std::vector<uint32_t> queryStamps_;                            // Zero-alloc dedup per tick

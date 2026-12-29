@@ -171,6 +171,7 @@ void Simulation::rebuildSpatialGrid() {
     spatialGrid_.clear();
     groupObjects_.clear();
     dynamicIndices_.clear();
+    movableTriggerIndices_.clear();
     xLineTriggerIndices_.clear();
 
     std::unordered_set<int> dynamicGroups;
@@ -193,17 +194,20 @@ void Simulation::rebuildSpatialGrid() {
     for (size_t i = 0; i < objects_.size(); ++i) {
         const auto& obj = objects_[i];
         if (isTriggerType(obj.type)) {
+            bool isDynamic = false;
+            for (int g : obj.groups) {
+                if (dynamicGroups.count(g) != 0) {
+                    isDynamic = true;
+                    break;
+                }
+            }
             if (!obj.touchTriggered && !obj.spawnTriggered) {
                 xLineTriggerIndices_.push_back(i);
+                if (isDynamic) {
+                    movableTriggerIndices_.push_back(i);
+                }
             } else if (obj.touchTriggered && !obj.spawnTriggered) {
                 // Touch triggers participate in collision broadphase
-                bool isDynamic = false;
-                for (int g : obj.groups) {
-                    if (dynamicGroups.count(g) != 0) {
-                        isDynamic = true;
-                        break;
-                    }
-                }
                 if (isDynamic) {
                     dynamicIndices_.push_back(i);
                 } else {
@@ -218,6 +222,8 @@ void Simulation::rebuildSpatialGrid() {
                         }
                     }
                 }
+            } else if (isDynamic) {
+                movableTriggerIndices_.push_back(i);
             }
             continue;
         }
@@ -1567,13 +1573,20 @@ SimulationState Simulation::captureState() const {
     st.pendingSpawns = pendingSpawns_;
     st.triggeredIds = triggeredIds_;
 
-    st.dynamicObjects.reserve(dynamicIndices_.size());
+    st.dynamicObjects.reserve(dynamicIndices_.size() + movableTriggerIndices_.size());
     for (size_t idx : dynamicIndices_) {
         const auto& o = objects_[idx];
         st.dynamicObjects.push_back(DynamicObjectState{
             idx, o.position, o.lastPosition, o.rotationDeg, o.useOrientedBox
         });
     }
+    for (size_t idx : movableTriggerIndices_) {
+        const auto& o = objects_[idx];
+        st.dynamicObjects.push_back(DynamicObjectState{
+            idx, o.position, o.lastPosition, o.rotationDeg, o.useOrientedBox
+        });
+    }
+    st.dirtyLastPosIndices = dirtyLastPosIndices_;
 
     for (size_t i = 0; i < objects_.size(); ++i) {
         if (objects_[i].isBroken) st.brokenIndices.push_back(i);
@@ -1625,7 +1638,7 @@ void Simulation::restoreState(const SimulationState& st) {
     activeFollowPlayerY_ = st.activeFollowPlayerY;
     pendingSpawns_ = st.pendingSpawns;
     triggeredIds_ = st.triggeredIds;
-    dirtyLastPosIndices_.clear();
+    dirtyLastPosIndices_ = st.dirtyLastPosIndices;
 
     for (const auto& d : st.dynamicObjects) {
         auto& o = objects_[d.index];
