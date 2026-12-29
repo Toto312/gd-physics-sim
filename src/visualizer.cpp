@@ -520,7 +520,7 @@ int main(int argc, char** argv) {
 
         // Render visible objects
         for (const auto& obj : sim.objects()) {
-            if (obj.isDisabled) {
+            if (obj.isDisabled()) {
                 continue;
             }
             gd::Rect br = obj.broadphaseRect();
@@ -631,12 +631,25 @@ int main(int argc, char** argv) {
                     drawCircleOutline(ren, sx + sw * 0.5f, sy + sh * 0.5f, sw * 0.30f, oc);
                     break;
                 }
-                case gd::ObjectType::MoveTrigger: {
+                case gd::ObjectType::MoveTrigger:
+                case gd::ObjectType::ToggleTrigger:
+                case gd::ObjectType::SpawnTrigger:
+                case gd::ObjectType::RotateTrigger:
+                case gd::ObjectType::ReverseTrigger:
+                case gd::ObjectType::TimeWarpTrigger: {
                     if (showHitboxes) {
                         float tx = toScreenX(obj.position.x);
-                        SDL_SetRenderDrawColor(ren, 255, 160, 40, 90);
-                        SDL_RenderDrawLineF(ren, tx, 0.0f, tx, static_cast<float>(winH));
-                        SDL_SetRenderDrawColor(ren, 255, 160, 40, 200);
+                        SDL_Color tc = {255, 160, 40, 200};
+                        if (obj.type == gd::ObjectType::ToggleTrigger)        tc = {255, 90, 90, 200};
+                        else if (obj.type == gd::ObjectType::SpawnTrigger)    tc = {180, 120, 255, 200};
+                        else if (obj.type == gd::ObjectType::RotateTrigger)   tc = {80, 230, 255, 200};
+                        else if (obj.type == gd::ObjectType::TimeWarpTrigger) tc = {100, 255, 150, 200};
+                        else if (obj.type == gd::ObjectType::ReverseTrigger)  tc = {255, 110, 210, 200};
+                        if (!obj.touchTriggered && !obj.spawnTriggered) {
+                            SDL_SetRenderDrawColor(ren, tc.r, tc.g, tc.b, 80);
+                            SDL_RenderDrawLineF(ren, tx, 0.0f, tx, static_cast<float>(winH));
+                        }
+                        SDL_SetRenderDrawColor(ren, tc.r, tc.g, tc.b, tc.a);
                         SDL_RenderDrawRectF(ren, &sr);
                     }
                     break;

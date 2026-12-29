@@ -1,4 +1,5 @@
 #include "gd/level_loader.hpp"
+#include "gd/object_table.hpp"
 
 #include <algorithm>
 #include <array>
@@ -136,156 +137,6 @@ float parseFloat(std::string_view sv, float fallback = 0.0f) {
         return std::stof(std::string(sv));
     } catch (...) {
         return fallback;
-    }
-}
-
-struct ObjectSpec {
-    bool recognized = false;
-    ObjectType type = ObjectType::Solid;
-    float width = 30.0f;
-    float height = 30.0f;
-    float yOffset = 0.0f; // Extra vertical offset inside the 30x30 cell (e.g. slabs)
-    Speed portalSpeed = Speed::Normal;
-    bool isSlope = false;
-    bool slopeHazard = false;
-    float objectRadius = 0.0f; // > 0 for circular hazards (sawblades, spikeballs, fireballs)
-};
-
-// Maps real Geometry Dash Object IDs (key "1") to physics specs derived from GameObject::customSetup (0x14028e020)
-ObjectSpec lookupObjectSpec(int gdId) {
-    // 1. Standard solid blocks (30x30)
-    switch (gdId) {
-        case 1: case 2: case 3: case 4: case 5: case 6: case 7:
-        case 62: case 63: case 64: case 65: case 66: case 68: case 69:
-        case 70: case 71: case 72: case 73: case 74: case 75: case 76:
-        case 77: case 78: case 79: case 80: case 81: case 82: case 83:
-        case 95: case 146: case 147: case 211: case 467: case 468:
-        case 469: case 470: case 471: case 503: case 504: case 505:
-        case 693: case 694: case 695: case 696: case 719: case 720:
-        case 721: case 722: case 723: case 724: case 1191: case 1192:
-        case 1193: case 1194: case 1195: case 1196: case 1197: case 1198:
-            return {true, ObjectType::Solid, 30.0f, 30.0f};
-
-        // Breakable brick block (GameObjectType::Breakable, 0x14028e020 case 0x21)
-        case 143:
-            return {true, ObjectType::Breakable, 30.0f, 30.0f};
-
-        // Slabs (30x15 top half of grid tile)
-        case 40: case 195: case 369: case 466: case 667: case 742: case 1185:
-            return {true, ObjectType::Solid, 30.0f, 15.0f, 7.5f};
-
-        // Standard spikes (0.2 x 0.4 of 30x30 = 6 x 12)
-        case 8: case 144: case 145: case 177: case 178: case 179:
-        case 205: case 216: case 217: case 218: case 458: case 1715:
-            return {true, ObjectType::Hazard, 6.0f, 12.0f};
-
-        // Short / half spikes (6 x 6)
-        case 39: case 2170:
-            return {true, ObjectType::Hazard, 6.0f, 6.0f};
-
-        // Mini spikes (4 x 8)
-        case 103:
-            return {true, ObjectType::Hazard, 4.0f, 8.0f};
-
-        // Floor pit / bush spikes (0.3 x 0.4 of 30x12 = 9 x 5)
-        case 9: case 61: case 135: case 243: case 244: case 1716: case 1717: case 1718:
-            return {true, ObjectType::Hazard, 9.0f, 5.0f};
-
-        // Sawblades & circular hazards (uses exact playerCircleCollision, 0x140318cd0)
-        case 88: case 183: case 678: case 740: case 1705: case 1734:
-            return {true, ObjectType::Hazard, 56.0f, 56.0f, 0.0f, Speed::Normal, false, false, 28.0f};
-        case 89: case 184: case 679: case 741: case 1706: case 1735:
-            return {true, ObjectType::Hazard, 38.0f, 38.0f, 0.0f, Speed::Normal, false, false, 19.0f};
-        case 98: case 185: case 680: case 1707: case 1736:
-            return {true, ObjectType::Hazard, 24.0f, 24.0f, 0.0f, Speed::Normal, false, false, 12.0f};
-        case 186: case 1708:
-            return {true, ObjectType::Hazard, 40.0f, 40.0f, 0.0f, Speed::Normal, false, false, 20.0f};
-        case 187: case 1709:
-            return {true, ObjectType::Hazard, 30.0f, 30.0f, 0.0f, Speed::Normal, false, false, 15.0f};
-        case 188: case 1710:
-            return {true, ObjectType::Hazard, 20.0f, 20.0f, 0.0f, Speed::Normal, false, false, 10.0f};
-        case 1711: case 1712: case 1713: case 1714:
-            return {true, ObjectType::Hazard, 12.0f, 12.0f, 0.0f, Speed::Normal, false, false, 6.0f};
-
-        // Jump & Gravity Pads
-        case 35:   return {true, ObjectType::YellowJumpPad, 28.0f, 6.0f, -12.0f};
-        case 140:  return {true, ObjectType::PinkJumpPad,   28.0f, 6.0f, -12.0f};
-        case 1332: return {true, ObjectType::RedJumpPad,    28.0f, 6.0f, -12.0f};
-        case 67:   return {true, ObjectType::GravityPad,    28.0f, 6.0f, -12.0f};
-        case 3005: return {true, ObjectType::SpiderPad,     28.0f, 6.0f, -12.0f};
-
-        // Orbs (Rings: 30x30 * 1.2 = 36x36)
-        case 36:   return {true, ObjectType::YellowJumpRing,  36.0f, 36.0f};
-        case 141:  return {true, ObjectType::PinkJumpRing,    36.0f, 36.0f};
-        case 1333: return {true, ObjectType::RedJumpRing,     36.0f, 36.0f};
-        case 84:   return {true, ObjectType::GravityRing,     36.0f, 36.0f};
-        case 1022: return {true, ObjectType::GreenRing,       36.0f, 36.0f};
-        case 1330: return {true, ObjectType::DropRing,        36.0f, 36.0f};
-        case 1704: return {true, ObjectType::DashRing,        36.0f, 36.0f};
-        case 1751: return {true, ObjectType::GravityDashRing, 36.0f, 36.0f};
-        case 3004: return {true, ObjectType::SpiderOrb,       36.0f, 36.0f};
-
-        // Gravity Portals
-        case 10:   return {true, ObjectType::NormalGravityPortal,  30.0f, 75.0f};
-        case 11:   return {true, ObjectType::InverseGravityPortal, 30.0f, 75.0f};
-        case 2926: return {true, ObjectType::GravityTogglePortal,  30.0f, 75.0f};
-
-        // Size & Dual Portals
-        case 99:   return {true, ObjectType::RegularSizePortal, 30.0f, 75.0f};
-        case 101:  return {true, ObjectType::MiniSizePortal,    30.0f, 75.0f};
-        case 286:  return {true, ObjectType::DualPortal,        30.0f, 75.0f};
-        case 287:  return {true, ObjectType::SoloPortal,        30.0f, 75.0f};
-
-        // Gamemode Portals
-        case 12:   return {true, ObjectType::CubePortal,   36.0f, 84.0f};
-        case 13:   return {true, ObjectType::ShipPortal,   36.0f, 84.0f};
-        case 47:   return {true, ObjectType::BallPortal,   36.0f, 84.0f};
-        case 111:  return {true, ObjectType::UfoPortal,    36.0f, 84.0f};
-        case 660:  return {true, ObjectType::WavePortal,   36.0f, 84.0f};
-        case 745:  return {true, ObjectType::RobotPortal,  36.0f, 84.0f};
-        case 1331: return {true, ObjectType::SpiderPortal, 36.0f, 84.0f};
-        case 1933: return {true, ObjectType::SwingPortal,  36.0f, 84.0f};
-
-        // Speed Portals
-        case 200:  return {true, ObjectType::SpeedPortal, 36.0f, 75.0f, 0.0f, Speed::Slow};
-        case 201:  return {true, ObjectType::SpeedPortal, 36.0f, 75.0f, 0.0f, Speed::Normal};
-        case 202:  return {true, ObjectType::SpeedPortal, 36.0f, 75.0f, 0.0f, Speed::Fast};
-        case 203:  return {true, ObjectType::SpeedPortal, 36.0f, 75.0f, 0.0f, Speed::VeryFast};
-        case 1334: return {true, ObjectType::SpeedPortal, 36.0f, 75.0f, 0.0f, Speed::Hyper};
-
-        // 45-degree Slopes (30x30)
-        case 289: case 291: case 299: case 301: case 309: case 311:
-        case 315: case 317: case 321: case 323: case 327: case 329:
-        case 331: case 333: case 337: case 339: case 343: case 345:
-        case 349: case 351: case 355: case 357: case 363: case 365:
-        case 641: case 643: case 647: case 649: case 1338: case 1340:
-        case 1743: case 1745:
-            return {true, ObjectType::Slope, 30.0f, 30.0f, 0.0f, Speed::Normal, true, false};
-
-        // 26.5-degree Wide Slopes (60x30)
-        case 290: case 292: case 300: case 302: case 310: case 312:
-        case 316: case 318: case 322: case 324: case 328: case 330:
-        case 332: case 334: case 338: case 340: case 344: case 346:
-        case 350: case 352: case 356: case 358: case 364: case 366:
-        case 642: case 644: case 648: case 650: case 1339: case 1341:
-        case 1744: case 1746:
-            return {true, ObjectType::Slope, 60.0f, 30.0f, 0.0f, Speed::Normal, true, false};
-
-        // Hazard 45-degree Slopes
-        case 421: case 422: case 713: case 714:
-            return {true, ObjectType::Slope, 30.0f, 30.0f, 0.0f, Speed::Normal, true, true};
-
-        // Special gameplay modifier blocks (0x14031ce00)
-        case 1755: return {true, ObjectType::DBlock, 30.0f, 30.0f};
-        case 1813: return {true, ObjectType::JBlock, 30.0f, 30.0f};
-        case 1829: return {true, ObjectType::SBlock, 30.0f, 30.0f};
-        case 1859: return {true, ObjectType::HBlock, 30.0f, 30.0f};
-
-        // Triggers
-        case 901: return {true, ObjectType::MoveTrigger, 30.0f, 30.0f};
-
-        default:
-            return {};
     }
 }
 
@@ -435,8 +286,18 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         bool multi = kv.count("99") && parseInt(kv["99"], 0) != 0;
                         bool noTouch = kv.count("135") && parseInt(kv["135"], 0) != 0;
 
-                        // GD level object Y coordinates are relative to ground top (y = 90 in world space)
-                        float worldY = y + kGroundTopY + spec.yOffset * (flipY ? -1.0f : 1.0f);
+                        // GD key 3 is already the real sprite center relative to ground top (y = 90)
+                        // Apply m_customBoxOffset (flip first, then rotate) if present
+                        float bx = spec.boxOffsetX * (flipX ? -1.0f : 1.0f) * std::abs(scaleX);
+                        float by = spec.boxOffsetY * (flipY ? -1.0f : 1.0f) * std::abs(scaleY);
+                        float worldX = x;
+                        float worldY = y + kGroundTopY;
+                        if (bx != 0.0f || by != 0.0f) {
+                            constexpr float kDegToRad = 0.017453292519943295f;
+                            float rad = -rot * kDegToRad;
+                            worldX += bx * std::cos(rad) - by * std::sin(rad);
+                            worldY += bx * std::sin(rad) + by * std::cos(rad);
+                        }
 
                         float w = spec.width * std::abs(scaleX);
                         float h = spec.height * std::abs(scaleY);
@@ -455,7 +316,7 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         obj.id = nextId++;
                         obj.gdObjectId = gdId;
                         obj.type = spec.type;
-                        obj.position = {x, worldY};
+                        obj.position = {worldX, worldY};
                         obj.lastPosition = obj.position;
                         obj.width = w;
                         obj.height = h;
@@ -464,6 +325,8 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         obj.flipY = flipY;
                         obj.isPassable = noTouch;
                         obj.multiActivate = multi;
+                        obj.touchTriggered = kv.count("11") && parseInt(kv["11"], 0) != 0;
+                        obj.spawnTriggered = kv.count("62") && parseInt(kv["62"], 0) != 0;
                         obj.objectRadius = spec.objectRadius * std::max(std::abs(scaleX), std::abs(scaleY));
                         obj.useOrientedBox = useOBB;
                         obj.portalSpeed = spec.portalSpeed;
@@ -488,6 +351,10 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                             }
                         }
 
+                        if (isTriggerType(spec.type) && kv.count("87") && parseInt(kv["87"], 0) != 0) {
+                            obj.multiActivate = true;
+                        }
+
                         if (spec.type == ObjectType::MoveTrigger) {
                             auto& mt = obj.moveTrigger;
                             mt.targetGroupId  = kv.count("51") ? parseInt(kv["51"], 0) : 0;
@@ -500,13 +367,27 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                             mt.lockToPlayerY  = kv.count("59") && parseInt(kv["59"], 0) != 0;
                             mt.moveModX       = kv.count("143") ? parseFloat(kv["143"], 1.0f) : 1.0f;
                             mt.moveModY       = kv.count("144") ? parseFloat(kv["144"], 1.0f) : 1.0f;
-                            mt.touchTriggered = kv.count("11") && parseInt(kv["11"], 0) != 0;
                             mt.useTarget      = kv.count("100") && parseInt(kv["100"], 0) != 0;
                             mt.centerGroupId  = kv.count("71") ? parseInt(kv["71"], 0) : 0;
                             mt.targetMode     = kv.count("101") ? parseInt(kv["101"], 0) : 0;
-                            if (kv.count("87") && parseInt(kv["87"], 0) != 0) {
-                                obj.multiActivate = true;
-                            }
+                        } else if (spec.type == ObjectType::ToggleTrigger) {
+                            obj.toggleTrigger.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            obj.toggleTrigger.activateGroup = kv.count("56") && parseInt(kv["56"], 0) != 0;
+                        } else if (spec.type == ObjectType::SpawnTrigger) {
+                            obj.spawnTrigger.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            obj.spawnTrigger.delay         = kv.count("63") ? parseFloat(kv["63"], 0.0f) : 0.0f;
+                        } else if (spec.type == ObjectType::RotateTrigger) {
+                            auto& rt = obj.rotateTrigger;
+                            rt.targetGroupId      = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            rt.centerGroupId      = kv.count("71") ? parseInt(kv["71"], 0) : 0;
+                            rt.degrees            = kv.count("68") ? parseFloat(kv["68"], 0.0f) : 0.0f;
+                            rt.times360           = kv.count("69") ? parseInt(kv["69"], 0) : 0;
+                            rt.duration           = kv.count("10") ? parseFloat(kv["10"], 0.5f) : 0.5f;
+                            rt.easing             = static_cast<EasingType>(kv.count("30") ? parseInt(kv["30"], 0) : 0);
+                            rt.easingRate         = kv.count("85") ? parseFloat(kv["85"], 2.0f) : 2.0f;
+                            rt.lockObjectRotation = kv.count("70") && parseInt(kv["70"], 0) != 0;
+                        } else if (spec.type == ObjectType::TimeWarpTrigger) {
+                            obj.timeWarpTrigger.timeMod = kv.count("120") ? parseFloat(kv["120"], 1.0f) : 1.0f;
                         }
 
                         if (spec.isSlope) {

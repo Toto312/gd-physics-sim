@@ -12,6 +12,7 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 add_library(gd_sim STATIC
     src/player.cpp
     src/simulation.cpp
+    src/object_table.cpp
     src/level_loader.cpp
     src/replay.cpp
 )
@@ -67,3 +68,7 @@ add_test(NAME spatial_hitboxes COMMAND test_spatial_hitboxes)
 add_executable(test_replay tests/test_replay.cpp)
 target_link_libraries(test_replay PRIVATE gd_sim)
 add_test(NAME replay_validation COMMAND test_replay)
+
+add_executable(test_triggers_22 tests/test_triggers_22.cpp)
+target_link_libraries(test_triggers_22 PRIVATE gd_sim)
+add_test(NAME triggers_22_and_object_table COMMAND test_triggers_22)

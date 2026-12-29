@@ -126,7 +126,12 @@ enum class ObjectType : uint8_t {
     HBlock, // 1859 (0x743): Cube survives hitting head on ceiling
 
     // Triggers
-    MoveTrigger, // 901: Moves all objects in targetGroupId
+    MoveTrigger,     // 901: Moves all objects in targetGroupId
+    ToggleTrigger,   // 1049: Enables/disables all objects in targetGroupId
+    SpawnTrigger,    // 1268: Triggers spawn-triggered triggers in targetGroupId after delay
+    RotateTrigger,   // 1346: Rotates objects in targetGroupId around centerGroupId
+    ReverseTrigger,  // 1917: Reverses player horizontal travel direction
+    TimeWarpTrigger, // 1935: Changes simulation timeWarp factor
 };
 
 // Exact Cocos2d-x / Geometry Dash EasingType enum (0..18)
@@ -163,11 +168,49 @@ struct MoveTriggerData {
     bool lockToPlayerY = false;
     float moveModX = 1.0f;
     float moveModY = 1.0f;
-    bool touchTriggered = false;
     bool useTarget = false;
     int centerGroupId = 0;
     int targetMode = 0; // 0 = Both, 1 = XOnly, 2 = YOnly
 };
+
+struct ToggleTriggerData {
+    int targetGroupId = 0;
+    bool activateGroup = false; // key 56: false = disable group, true = enable group
+};
+
+struct SpawnTriggerData {
+    int targetGroupId = 0;
+    float delay = 0.0f; // key 63: delay in seconds before firing spawned group
+};
+
+struct RotateTriggerData {
+    int targetGroupId = 0;        // key 51
+    int centerGroupId = 0;        // key 71 (0 = rotate each object in place around its own center)
+    float degrees = 0.0f;         // key 68 (GD clockwise degrees)
+    int times360 = 0;             // key 69 (extra full 360-deg turns)
+    float duration = 0.5f;        // key 10
+    EasingType easing = EasingType::None; // key 30
+    float easingRate = 2.0f;      // key 85
+    bool lockObjectRotation = false; // key 70: orbit position without rotating object itself
+};
+
+struct TimeWarpTriggerData {
+    float timeMod = 1.0f; // key 120: 0.1..2.0
+};
+
+constexpr bool isTriggerType(ObjectType t) {
+    switch (t) {
+        case ObjectType::MoveTrigger:
+        case ObjectType::ToggleTrigger:
+        case ObjectType::SpawnTrigger:
+        case ObjectType::RotateTrigger:
+        case ObjectType::ReverseTrigger:
+        case ObjectType::TimeWarpTrigger:
+            return true;
+        default:
+            return false;
+    }
+}
 
 constexpr bool isOrbType(ObjectType t) {
     switch (t) {
@@ -272,9 +315,14 @@ struct GameObject {
 
     bool isPassable = false;
     bool isIceBlock = false;
-    bool isDisabled = false; // Set true when a Breakable block is shattered
+    bool isBroken = false;      // Set true when a Breakable block is shattered
+    bool isToggledOff = false;  // Set true/false by ToggleTrigger (ID 1049)
     bool multiActivate = false;
-    bool claimTouch = false; // RingObject::m_claimTouch
+    bool claimTouch = false;    // RingObject::m_claimTouch
+    bool touchTriggered = false; // GD key 11 (for triggers)
+    bool spawnTriggered = false; // GD key 62 (only fires via SpawnTrigger)
+
+    constexpr bool isDisabled() const { return isBroken || isToggledOff; }
 
     // Circular hazard & rotated OBB hitbox properties (0x140318cd0, 0x14007b480)
     float objectRadius = 0.0f; // > 0 for sawblades / circular hazards (uses playerCircleCollision)
@@ -292,8 +340,12 @@ struct GameObject {
     float dashMaxDuration = 0.0f;
     bool dashStopSlide = false;
 
-    // Trigger data (for MoveTrigger)
+    // Trigger data
     MoveTriggerData moveTrigger{};
+    ToggleTriggerData toggleTrigger{};
+    SpawnTriggerData spawnTrigger{};
+    RotateTriggerData rotateTrigger{};
+    TimeWarpTriggerData timeWarpTrigger{};
 
     constexpr bool slopeUphill() const {
         return slopeDir == SlopeDirection::FloorUphill || slopeDir == SlopeDirection::CeilingUphill;

@@ -58,6 +58,26 @@ struct ActiveMoveAction {
     float prevPlayerY = 0.0f;
     bool finished = false;
 };
+
+struct ActiveRotateAction {
+    int targetGroupId = 0;
+    int centerGroupId = 0;
+    float totalDegrees = 0.0f;
+    float duration = 0.0f;
+    EasingType easing = EasingType::None;
+    float easingRate = 2.0f;
+    bool lockObjectRotation = false;
+
+    double elapsed = 0.0;
+    double prevEased = 0.0;
+    bool finished = false;
+};
+
+struct PendingSpawnAction {
+    int targetGroupId = 0;
+    double remainingDelay = 0.0;
+};
+
 class Simulation {
 public:
     explicit Simulation(Level level = {});
@@ -105,9 +125,15 @@ private:
     void activateModePortal(Player& p, GameMode newMode, const GameObject* portal);
     void toggleDualMode(const GameObject* portal, bool dual, Player& triggeringPlayer);
     void updateDualGround(const GameObject* portal);
+    void activateTrigger(const GameObject& trigger);
     void triggerMoveCommand(const GameObject& trigger);
-    void processMoveTriggers(double stepDt);
+    void triggerToggleCommand(const GameObject& trigger);
+    void triggerSpawnCommand(const GameObject& trigger);
+    void triggerRotateCommand(const GameObject& trigger);
+    void executeSpawnGroup(int groupId, int depth = 0);
+    void processTriggers(double stepDt);
     void applyGroupMove(int groupId, float dx, float dy);
+    void applyGroupRotate(int targetGroupId, int centerGroupId, float deltaDeg, bool lockObjectRotation);
 
     // Spatial hash grid mirroring GJBaseGameLayer::m_nonEffectObjects (100x100u sections)
     static constexpr float kSectionSize = 100.0f;
@@ -121,10 +147,11 @@ private:
     bool playerIntersectsHazard(const Player& p, const GameObject& obj) const;
 
     Level level_;
-    std::vector<GameObject> objects_; // Live mutable copy of level_.objects (updated by Move triggers)
+    std::vector<GameObject> objects_; // Live mutable copy of level_.objects (updated by Move/Rotate/Toggle)
     std::unordered_map<int64_t, std::vector<size_t>> spatialGrid_; // Static objects per 100x100 section
-    std::vector<size_t> dynamicIndices_;                           // Objects belonging to moved groups
-    std::vector<size_t> xLineMoveTriggerIndices_;                  // Non-touch Move triggers
+    std::unordered_map<int, std::vector<size_t>> groupObjects_;    // O(|G|) lookup per group ID
+    std::vector<size_t> dynamicIndices_;                           // Objects moved or rotated by triggers
+    std::vector<size_t> xLineTriggerIndices_;                      // Non-touch, non-spawn triggers
     std::vector<uint32_t> queryStamps_;                            // Zero-alloc dedup per tick
     uint32_t currentQueryStamp_ = 0;
     std::vector<size_t> nearbyScratch_;                            // Reused per-tick candidate buffer
@@ -132,7 +159,9 @@ private:
     std::vector<size_t> hazardScratch_;                            // Reused per-tick hazard candidates
 
     std::vector<ActiveMoveAction> activeMoves_;
-    std::unordered_set<int> triggeredMoveIds_;
+    std::vector<ActiveRotateAction> activeRotates_;
+    std::vector<PendingSpawnAction> pendingSpawns_;
+    std::unordered_set<int> triggeredIds_;
     Player player_;
     Player player2_;
     bool isDualMode_ = false;

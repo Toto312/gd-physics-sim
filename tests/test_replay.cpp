@@ -222,7 +222,7 @@ void testRealStereoMadnessGdr2Replay() {
     }
 
     auto loaded = gd::loadLevelFromFile(smPath);
-    CHECK(loaded.level.objects.size() > 1500, "Stereo Madness should load >1500 physics objects");
+    CHECK(loaded.level.objects.size() >= 1350, "Stereo Madness should load ~1400 real physics objects (skipping ID 5 deco)");
 
     // Record a real GDR2 replay file that clears the first two spike sections of Stereo Madness
     gd::Replay smReplay;

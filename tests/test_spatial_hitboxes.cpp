@@ -35,7 +35,7 @@ void testBreakableBlockLandingAndSmash() {
         sim.runTicks(200);
 
         CHECK(!sim.isDead(), "Cube should survive smashing through side of Breakable block");
-        CHECK(sim.objects()[0].isDisabled, "Breakable block should become disabled after side impact");
+        CHECK(sim.objects()[0].isDisabled(), "Breakable block should become disabled after side impact");
         CHECK(sim.player().position.x > 200.0f, "Cube should pass right past shattered block");
     }
 
@@ -63,7 +63,7 @@ void testBreakableBlockLandingAndSmash() {
         }
         CHECK(!sim.isDead(), "Cube should survive landing on top of Breakable block");
         CHECK(landedOnTop, "Cube should land cleanly on top surface y=135");
-        CHECK(!sim.objects()[0].isDisabled, "Landing on top should NOT shatter Breakable block");
+        CHECK(!sim.objects()[0].isDisabled(), "Landing on top should NOT shatter Breakable block");
     }
 
     // 3) Head-bonk: Cube jumps up into underside of Breakable block at y=165 -> shatters it & survives!
@@ -83,7 +83,7 @@ void testBreakableBlockLandingAndSmash() {
         });
         sim.runTicks(120);
         CHECK(!sim.isDead(), "Cube should survive head-bonking Breakable block from below");
-        CHECK(sim.objects()[0].isDisabled, "Head-bonking Breakable block from below should shatter it");
+        CHECK(sim.objects()[0].isDisabled(), "Head-bonking Breakable block from below should shatter it");
     }
 
     // 4) Level loader recognizes GD Object ID 143 as Breakable
@@ -149,12 +149,12 @@ void testCircularHazardCollision() {
         CHECK(!simOld.isDead(), "Pre-2.2 fixRadiusCollision=false must miss when circle center & all corners are outside");
     }
 
-    // 3) Loader parses sawblade ID 88 with scaled objectRadius (28 * 1.5 = 42)
+    // 3) Loader parses sawblade ID 88 with exact GD 2.2091 objectRadius (32.3 * 1.5 = 48.45)
     {
         auto loaded = gd::loadLevelFromString("kA2,0;1,88,2,300,3,60,32,1.5;", "saw_test");
         CHECK(loaded.level.objects.size() == 1, "Expected 1 parsed sawblade");
-        CHECK(std::abs(loaded.level.objects[0].objectRadius - 42.0f) < 0.01f,
-              "Sawblade ID 88 at scale 1.5 should have objectRadius=42");
+        CHECK(std::abs(loaded.level.objects[0].objectRadius - 48.45f) < 0.01f,
+              "Sawblade ID 88 at scale 1.5 should have exact GD objectRadius=48.45");
         CHECK(!loaded.level.objects[0].useOrientedBox, "Circular sawblade should not enable OBB2D");
     }
 
@@ -314,7 +314,7 @@ void testSpatialGrid80kBenchmarkAndCorrectness() {
             foundMovedDyn = std::abs(obj.position.y - 225.0f) < 0.5f;
         }
         if (obj.id == breakableId) {
-            foundShatteredBreakable = obj.isDisabled;
+            foundShatteredBreakable = obj.isDisabled();
         }
     }
     CHECK(foundMovedDyn, "Dynamic group-7 block must move to y=225 via MoveTrigger");

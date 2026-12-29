@@ -975,7 +975,7 @@ OBB2D Player::orientedBox() const {
 
 bool Player::collidedWithSolid(float physDt, GameObject& obj, const Rect* overrideRect) {
     // Core static, moving-block & breakable path from PlayerObject::collidedWithObjectInternal (0x1404efd50)
-    if (obj.isDisabled) {
+    if (obj.isDisabled()) {
         return false;
     }
 
@@ -1064,7 +1064,7 @@ bool Player::collidedWithSolid(float physDt, GameObject& obj, const Rect* overri
                 yVelocity = 0.0;
                 lastCollisionTop = obj.id;
                 if (isBreakable) {
-                    obj.isDisabled = true;
+                    obj.isBroken = true;
                 }
                 handledVertical = true;
             }
@@ -1086,7 +1086,7 @@ bool Player::collidedWithSolid(float physDt, GameObject& obj, const Rect* overri
                 yVelocity = 0.0;
                 lastCollisionTop = obj.id;
                 if (isBreakable) {
-                    obj.isDisabled = true;
+                    obj.isBroken = true;
                 }
                 handledVertical = true;
             }
@@ -1138,7 +1138,7 @@ bool Player::collidedWithSolid(float physDt, GameObject& obj, const Rect* overri
             return true;
         }
         if (isBreakable) {
-            obj.isDisabled = true;
+            obj.isBroken = true;
             return true;
         }
         isDead = true;
@@ -1613,7 +1613,7 @@ void Player::spiderTeleport(const std::vector<GameObject>& objects, float minBou
     auto collectSolids = [&](const Rect& r) {
         std::vector<const GameObject*> res;
         for (const auto& obj : objects) {
-            if (obj.isDisabled || obj.isPassable) {
+            if (obj.isDisabled() || obj.isPassable) {
                 continue;
             }
             if (obj.type != ObjectType::Solid &&
@@ -1636,7 +1636,7 @@ void Player::spiderTeleport(const std::vector<GameObject>& objects, float minBou
 
     std::vector<const GameObject*> hazards;
     for (const auto& obj : objects) {
-        if (!obj.isDisabled && obj.type == ObjectType::Hazard && hazardSweep.intersects(obj.broadphaseRect())) {
+        if (!obj.isDisabled() && obj.type == ObjectType::Hazard && hazardSweep.intersects(obj.broadphaseRect())) {
             hazards.push_back(&obj);
         }
     }

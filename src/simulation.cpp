@@ -107,14 +107,6 @@ double evaluateEase(double t, EasingType type, float rate) {
     return t;
 }
 
-bool objectHasGroup(const GameObject& obj, int groupId) {
-    if (groupId <= 0) return false;
-    for (int g : obj.groups) {
-        if (g == groupId) return true;
-    }
-    return false;
-}
-
 } // namespace
 
 Simulation::Simulation(Level level) : level_(std::move(level)) {
@@ -127,7 +119,9 @@ void Simulation::reset() {
         obj.lastPosition = obj.position;
     }
     activeMoves_.clear();
-    triggeredMoveIds_.clear();
+    activeRotates_.clear();
+    pendingSpawns_.clear();
+    triggeredIds_.clear();
 
     player_ = Player{};
     player2_ = Player{};
@@ -173,26 +167,60 @@ void Simulation::reset() {
 void Simulation::rebuildSpatialGrid() {
     // Mirrors GJBaseGameLayer::m_nonEffectObjects (100x100u X/Y sections) + m_calcNonEffectObjects
     spatialGrid_.clear();
+    groupObjects_.clear();
     dynamicIndices_.clear();
-    xLineMoveTriggerIndices_.clear();
+    xLineTriggerIndices_.clear();
 
-    std::unordered_set<int> movedGroups;
-    for (const auto& obj : objects_) {
+    std::unordered_set<int> dynamicGroups;
+    for (size_t i = 0; i < objects_.size(); ++i) {
+        const auto& obj = objects_[i];
+        for (int g : obj.groups) {
+            if (g > 0) {
+                groupObjects_[g].push_back(i);
+            }
+        }
         if (obj.type == ObjectType::MoveTrigger && obj.moveTrigger.targetGroupId > 0) {
-            movedGroups.insert(obj.moveTrigger.targetGroupId);
+            dynamicGroups.insert(obj.moveTrigger.targetGroupId);
+        } else if (obj.type == ObjectType::RotateTrigger && obj.rotateTrigger.targetGroupId > 0) {
+            dynamicGroups.insert(obj.rotateTrigger.targetGroupId);
         }
     }
 
     for (size_t i = 0; i < objects_.size(); ++i) {
         const auto& obj = objects_[i];
-        if (obj.type == ObjectType::MoveTrigger && !obj.moveTrigger.touchTriggered) {
-            xLineMoveTriggerIndices_.push_back(i);
+        if (isTriggerType(obj.type)) {
+            if (!obj.touchTriggered && !obj.spawnTriggered) {
+                xLineTriggerIndices_.push_back(i);
+            } else if (obj.touchTriggered && !obj.spawnTriggered) {
+                // Touch triggers participate in collision broadphase
+                bool isDynamic = false;
+                for (int g : obj.groups) {
+                    if (dynamicGroups.count(g) != 0) {
+                        isDynamic = true;
+                        break;
+                    }
+                }
+                if (isDynamic) {
+                    dynamicIndices_.push_back(i);
+                } else {
+                    Rect br = obj.broadphaseRect();
+                    int minSx = static_cast<int>(std::floor(br.minX() * kSectionFactor));
+                    int maxSx = static_cast<int>(std::floor(br.maxX() * kSectionFactor));
+                    int minSy = static_cast<int>(std::floor(br.minY() * kSectionFactor));
+                    int maxSy = static_cast<int>(std::floor(br.maxY() * kSectionFactor));
+                    for (int sx = minSx; sx <= maxSx; ++sx) {
+                        for (int sy = minSy; sy <= maxSy; ++sy) {
+                            spatialGrid_[packCell(sx, sy)].push_back(i);
+                        }
+                    }
+                }
+            }
             continue;
         }
 
         bool isDynamic = false;
         for (int g : obj.groups) {
-            if (movedGroups.count(g) != 0) {
+            if (dynamicGroups.count(g) != 0) {
                 isDynamic = true;
                 break;
             }
@@ -243,7 +271,7 @@ void Simulation::gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>&
                 continue;
             }
             for (size_t idx : it->second) {
-                if (objects_[idx].isDisabled) {
+                if (objects_[idx].isDisabled()) {
                     continue;
                 }
                 if (queryStamps_[idx] != currentQueryStamp_) {
@@ -255,7 +283,7 @@ void Simulation::gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>&
     }
 
     for (size_t idx : dynamicIndices_) {
-        if (objects_[idx].isDisabled) {
+        if (objects_[idx].isDisabled()) {
             continue;
         }
         if (queryStamps_[idx] != currentQueryStamp_) {
@@ -307,7 +335,7 @@ bool Simulation::playerCircleCollision(const Player& p, const GameObject& obj) c
 }
 
 bool Simulation::playerIntersectsHazard(const Player& p, const GameObject& obj) const {
-    if (obj.isDisabled) {
+    if (obj.isDisabled()) {
         return false;
     }
     if (obj.objectRadius > 0.0f) {
@@ -370,13 +398,64 @@ void Simulation::applyGroupMove(int groupId, float dx, float dy) {
     if (groupId <= 0 || (dx == 0.0f && dy == 0.0f)) {
         return;
     }
-    for (size_t idx : dynamicIndices_) {
+    auto it = groupObjects_.find(groupId);
+    if (it == groupObjects_.end()) {
+        return;
+    }
+    for (size_t idx : it->second) {
         auto& obj = objects_[idx];
-        if (objectHasGroup(obj, groupId)) {
-            obj.position.x += dx;
-            obj.position.y += dy;
+        obj.position.x += dx;
+        obj.position.y += dy;
 
-            // Carry player horizontally in platformer mode when standing on this moving solid/breakable
+        // Carry player horizontally in platformer mode when standing on this moving solid/breakable
+        if ((obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) && level_.isPlatformer) {
+            if (player_.prevCollisionBottom == obj.id && player_.isOnGround) {
+                player_.position.x += dx;
+                player_.position.y += dy;
+            }
+            if (isDualMode_ && player2_.prevCollisionBottom == obj.id && player2_.isOnGround) {
+                player2_.position.x += dx;
+                player2_.position.y += dy;
+            }
+        }
+    }
+}
+
+void Simulation::applyGroupRotate(int targetGroupId, int centerGroupId, float deltaDeg, bool lockObjectRotation) {
+    if (targetGroupId <= 0 || std::abs(deltaDeg) < 1e-6f) {
+        return;
+    }
+    auto tIt = groupObjects_.find(targetGroupId);
+    if (tIt == groupObjects_.end()) {
+        return;
+    }
+
+    const GameObject* centerObj = nullptr;
+    if (centerGroupId > 0) {
+        auto cIt = groupObjects_.find(centerGroupId);
+        if (cIt != groupObjects_.end() && !cIt->second.empty()) {
+            centerObj = &objects_[cIt->second.front()];
+        }
+    }
+
+    // GD positive degrees are clockwise -> standard math (Y-up) angle is -deltaDeg
+    constexpr float kDegToRad = 0.017453292519943295f;
+    float rad = -deltaDeg * kDegToRad;
+    float cosR = std::cos(rad);
+    float sinR = std::sin(rad);
+
+    for (size_t idx : tIt->second) {
+        auto& obj = objects_[idx];
+        if (centerObj != nullptr && obj.id != centerObj->id) {
+            float rx = obj.position.x - centerObj->position.x;
+            float ry = obj.position.y - centerObj->position.y;
+            float newX = centerObj->position.x + rx * cosR - ry * sinR;
+            float newY = centerObj->position.y + rx * sinR + ry * cosR;
+            float dx = newX - obj.position.x;
+            float dy = newY - obj.position.y;
+            obj.position.x = newX;
+            obj.position.y = newY;
+
             if ((obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) && level_.isPlatformer) {
                 if (player_.prevCollisionBottom == obj.id && player_.isOnGround) {
                     player_.position.x += dx;
@@ -388,7 +467,127 @@ void Simulation::applyGroupMove(int groupId, float dx, float dy) {
                 }
             }
         }
+
+        if (!lockObjectRotation) {
+            obj.rotationDeg += deltaDeg;
+            if (obj.objectRadius <= 0.0f && obj.type != ObjectType::Slope) {
+                float rem90 = std::fmod(std::abs(obj.rotationDeg), 90.0f);
+                obj.useOrientedBox = (rem90 > 0.01f && rem90 < 89.99f);
+            }
+        }
     }
+}
+
+void Simulation::activateTrigger(const GameObject& trigger) {
+    if (trigger.isDisabled()) {
+        return;
+    }
+    switch (trigger.type) {
+        case ObjectType::MoveTrigger:
+            triggerMoveCommand(trigger);
+            break;
+        case ObjectType::ToggleTrigger:
+            triggerToggleCommand(trigger);
+            break;
+        case ObjectType::SpawnTrigger:
+            triggerSpawnCommand(trigger);
+            break;
+        case ObjectType::RotateTrigger:
+            triggerRotateCommand(trigger);
+            break;
+        case ObjectType::TimeWarpTrigger:
+            timeWarp_ = std::clamp(trigger.timeWarpTrigger.timeMod, 0.1f, 2.0f);
+            break;
+        case ObjectType::ReverseTrigger:
+            player_.isGoingLeft = !player_.isGoingLeft;
+            if (isDualMode_) {
+                player2_.isGoingLeft = !player2_.isGoingLeft;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void Simulation::triggerToggleCommand(const GameObject& trigger) {
+    const auto& tt = trigger.toggleTrigger;
+    if (tt.targetGroupId <= 0) {
+        return;
+    }
+    auto it = groupObjects_.find(tt.targetGroupId);
+    if (it == groupObjects_.end()) {
+        return;
+    }
+    bool disable = !tt.activateGroup;
+    for (size_t idx : it->second) {
+        objects_[idx].isToggledOff = disable;
+    }
+}
+
+void Simulation::triggerSpawnCommand(const GameObject& trigger) {
+    const auto& st = trigger.spawnTrigger;
+    if (st.targetGroupId <= 0) {
+        return;
+    }
+    if (st.delay <= 0.0f) {
+        executeSpawnGroup(st.targetGroupId, 0);
+        return;
+    }
+    pendingSpawns_.push_back(PendingSpawnAction{
+        st.targetGroupId,
+        static_cast<double>(st.delay),
+    });
+}
+
+void Simulation::executeSpawnGroup(int groupId, int depth) {
+    if (groupId <= 0 || depth > 16) {
+        return;
+    }
+    auto it = groupObjects_.find(groupId);
+    if (it == groupObjects_.end()) {
+        return;
+    }
+    // Copy indices in case nested actions inspect triggers
+    auto indices = it->second;
+    for (size_t idx : indices) {
+        const auto& obj = objects_[idx];
+        if (!isTriggerType(obj.type) || !obj.spawnTriggered || obj.isDisabled()) {
+            continue;
+        }
+        if (!obj.multiActivate && triggeredIds_.count(obj.id) != 0) {
+            continue;
+        }
+        if (!obj.multiActivate) {
+            triggeredIds_.insert(obj.id);
+        }
+        if (obj.type == ObjectType::SpawnTrigger && obj.spawnTrigger.delay <= 0.0f) {
+            executeSpawnGroup(obj.spawnTrigger.targetGroupId, depth + 1);
+        } else {
+            activateTrigger(obj);
+        }
+    }
+}
+
+void Simulation::triggerRotateCommand(const GameObject& trigger) {
+    const auto& rt = trigger.rotateTrigger;
+    if (rt.targetGroupId <= 0) {
+        return;
+    }
+    float totalDeg = rt.degrees + static_cast<float>(rt.times360) * 360.0f;
+    if (rt.duration <= 0.0f) {
+        applyGroupRotate(rt.targetGroupId, rt.centerGroupId, totalDeg, rt.lockObjectRotation);
+        return;
+    }
+
+    ActiveRotateAction act;
+    act.targetGroupId = rt.targetGroupId;
+    act.centerGroupId = rt.centerGroupId;
+    act.totalDegrees = totalDeg;
+    act.duration = rt.duration;
+    act.easing = rt.easing;
+    act.easingRate = rt.easingRate;
+    act.lockObjectRotation = rt.lockObjectRotation;
+    activeRotates_.push_back(act);
 }
 
 void Simulation::triggerMoveCommand(const GameObject& trigger) {
@@ -405,10 +604,11 @@ void Simulation::triggerMoveCommand(const GameObject& trigger) {
     if (mt.useTarget && mt.centerGroupId > 0) {
         const GameObject* src = nullptr;
         const GameObject* dst = nullptr;
-        for (const auto& obj : objects_) {
-            if (!src && objectHasGroup(obj, mt.targetGroupId)) src = &obj;
-            if (!dst && objectHasGroup(obj, mt.centerGroupId)) dst = &obj;
-            if (src && dst) break;
+        if (auto it = groupObjects_.find(mt.targetGroupId); it != groupObjects_.end() && !it->second.empty()) {
+            src = &objects_[it->second.front()];
+        }
+        if (auto it = groupObjects_.find(mt.centerGroupId); it != groupObjects_.end() && !it->second.empty()) {
+            dst = &objects_[it->second.front()];
         }
         if (src && dst) {
             offX = dst->position.x - src->position.x;
@@ -439,25 +639,50 @@ void Simulation::triggerMoveCommand(const GameObject& trigger) {
     activeMoves_.push_back(act);
 }
 
-void Simulation::processMoveTriggers(double stepDt) {
+void Simulation::processTriggers(double stepDt) {
     // 1) Save previous position only for dynamic objects (O(D) instead of O(N))
     for (size_t idx : dynamicIndices_) {
         objects_[idx].lastPosition = objects_[idx].position;
     }
 
-    // 2) Fire X-line Move triggers when player1 crosses trigger.position.x (O(T))
-    for (size_t idx : xLineMoveTriggerIndices_) {
+    // 2) Fire X-line triggers when player1 crosses trigger.position.x (O(T))
+    for (size_t idx : xLineTriggerIndices_) {
         const auto& obj = objects_[idx];
-        if (triggeredMoveIds_.count(obj.id) != 0) {
+        if (obj.isDisabled()) {
             continue;
         }
-        if (player_.position.x >= obj.position.x) {
-            triggeredMoveIds_.insert(obj.id);
-            triggerMoveCommand(obj);
+        if (triggeredIds_.count(obj.id) != 0) {
+            continue;
+        }
+        bool crossed = !player_.isGoingLeft
+            ? (player_.position.x >= obj.position.x)
+            : (player_.position.x <= obj.position.x && player_.lastPosition.x >= obj.position.x);
+        if (crossed) {
+            triggeredIds_.insert(obj.id);
+            activateTrigger(obj);
         }
     }
 
-    // 3) Advance all active Move actions (GJEffectManager::prepareMoveActions + processMoveActionsStep)
+    // 3) Advance delayed Spawn triggers
+    if (!pendingSpawns_.empty()) {
+        std::vector<int> readyGroups;
+        for (auto& sp : pendingSpawns_) {
+            sp.remainingDelay -= stepDt;
+            if (sp.remainingDelay <= 1e-9) {
+                readyGroups.push_back(sp.targetGroupId);
+            }
+        }
+        pendingSpawns_.erase(
+            std::remove_if(pendingSpawns_.begin(), pendingSpawns_.end(),
+                           [](const PendingSpawnAction& s) { return s.remainingDelay <= 1e-9; }),
+            pendingSpawns_.end()
+        );
+        for (int gid : readyGroups) {
+            executeSpawnGroup(gid, 0);
+        }
+    }
+
+    // 4) Advance all active Move actions (GJEffectManager::prepareMoveActions + processMoveActionsStep)
     for (auto& act : activeMoves_) {
         if (act.finished) {
             continue;
@@ -502,6 +727,33 @@ void Simulation::processMoveTriggers(double stepDt) {
         std::remove_if(activeMoves_.begin(), activeMoves_.end(),
                        [](const ActiveMoveAction& a) { return a.finished; }),
         activeMoves_.end()
+    );
+
+    // 5) Advance all active Rotate actions
+    for (auto& act : activeRotates_) {
+        if (act.finished) {
+            continue;
+        }
+        act.elapsed += stepDt;
+        double progress = (act.duration > 0.0f)
+            ? std::min(1.0, act.elapsed / static_cast<double>(act.duration))
+            : 1.0;
+        double eased = evaluateEase(progress, act.easing, act.easingRate);
+        double dEase = eased - act.prevEased;
+        act.prevEased = eased;
+
+        float dDeg = static_cast<float>(static_cast<double>(act.totalDegrees) * dEase);
+        applyGroupRotate(act.targetGroupId, act.centerGroupId, dDeg, act.lockObjectRotation);
+
+        if (progress >= 1.0) {
+            act.finished = true;
+        }
+    }
+
+    activeRotates_.erase(
+        std::remove_if(activeRotates_.begin(), activeRotates_.end(),
+                       [](const ActiveRotateAction& a) { return a.finished; }),
+        activeRotates_.end()
     );
 }
 
@@ -662,7 +914,7 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
 
     for (size_t idx : nearbyScratch_) {
         GameObject& obj = objects_[idx];
-        if (obj.isDisabled) {
+        if (obj.isDisabled()) {
             continue;
         }
         if (obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) {
@@ -673,7 +925,7 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
             hazardScratch_.push_back(idx);
             continue;
         }
-        if (obj.type == ObjectType::MoveTrigger && !obj.moveTrigger.touchTriggered) {
+        if (isTriggerType(obj.type) && (!obj.touchTriggered || obj.spawnTriggered)) {
             continue;
         }
         if (!obj.multiActivate && !isOrbType(obj.type) &&
@@ -694,8 +946,13 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
 
         switch (obj.type) {
             case ObjectType::MoveTrigger:
+            case ObjectType::ToggleTrigger:
+            case ObjectType::SpawnTrigger:
+            case ObjectType::RotateTrigger:
+            case ObjectType::ReverseTrigger:
+            case ObjectType::TimeWarpTrigger:
                 if (!obj.multiActivate) p.activatedObjects.insert(obj.id);
-                triggerMoveCommand(obj);
+                activateTrigger(obj);
                 break;
 
             case ObjectType::Slope:
@@ -941,7 +1198,7 @@ bool Simulation::checkCollisions(Player& p, float physDt) {
         hazardScratch_.clear();
         for (size_t idx : nearbyScratch_) {
             const auto& obj = objects_[idx];
-            if (obj.isDisabled) continue;
+            if (obj.isDisabled()) continue;
             if (obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) {
                 solidScratch_.push_back(idx);
             } else if (obj.type == ObjectType::Hazard) {
@@ -972,7 +1229,7 @@ bool Simulation::checkCollisions(Player& p, float physDt) {
 }
 
 void Simulation::stepTick() {
-    float tw = std::min(timeWarp_, 1.0f);
+    float tw = std::clamp(timeWarp_, 0.1f, 2.0f);
     double stepDt = static_cast<double>(tw) * kTickDt;
     double physDt = stepDt * 60.0; // 0.25 at timeWarp == 1.0
 
@@ -1010,9 +1267,9 @@ void Simulation::stepTick() {
         resetLogs(player2_);
     }
 
-    // 3) Process Move triggers BEFORE player movement (GJBaseGameLayer::update line 445)
+    // 3) Process Triggers BEFORE player movement (GJBaseGameLayer::update line 445)
     if (!playerDied_) {
-        processMoveTriggers(stepDt);
+        processTriggers(stepDt);
     }
 
     bool wasDual = isDualMode_;
