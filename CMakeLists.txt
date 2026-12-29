@@ -13,6 +13,7 @@ add_library(gd_sim STATIC
     src/player.cpp
     src/simulation.cpp
     src/level_loader.cpp
+    src/replay.cpp
 )
 
 target_include_directories(gd_sim PUBLIC
@@ -25,6 +26,10 @@ target_compile_options(gd_sim PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(gd_sim_demo src/main.cpp)
 target_link_libraries(gd_sim_demo PRIVATE gd_sim)
+
+add_executable(gd_replay src/replay_tool.cpp)
+target_link_libraries(gd_replay PRIVATE gd_sim)
+target_compile_options(gd_replay PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(gd_visualizer src/visualizer.cpp)
 target_link_libraries(gd_visualizer PRIVATE gd_sim PkgConfig::SDL2)
@@ -58,3 +63,7 @@ add_test(NAME move_triggers COMMAND test_move_triggers)
 add_executable(test_spatial_hitboxes tests/test_spatial_hitboxes.cpp)
 target_link_libraries(test_spatial_hitboxes PRIVATE gd_sim)
 add_test(NAME spatial_hitboxes COMMAND test_spatial_hitboxes)
+
+add_executable(test_replay tests/test_replay.cpp)
+target_link_libraries(test_replay PRIVATE gd_sim)
+add_test(NAME replay_validation COMMAND test_replay)

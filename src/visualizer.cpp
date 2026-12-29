@@ -1,4 +1,5 @@
 #include "gd/level_loader.hpp"
+#include "gd/replay.hpp"
 #include "gd/simulation.hpp"
 
 #include <SDL.h>
@@ -216,19 +217,33 @@ void drawCircleOutline(SDL_Renderer* r, float cx, float cy, float radius, SDL_Co
 int main(int argc, char** argv) {
     gd::Level level;
     std::string title = "GD Physics Playground";
+    std::string replayPath;
+    int replayOffset = 0;
 
     try {
-        if (argc >= 4 && std::string(argv[1]) == "--local") {
-            std::string datPath = argv[2];
-            std::string selector = argv[3];
+        std::vector<std::string> posArgs;
+        for (int i = 1; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--replay" && i + 1 < argc) {
+                replayPath = argv[++i];
+            } else if (a == "--offset" && i + 1 < argc) {
+                replayOffset = std::stoi(argv[++i]);
+            } else {
+                posArgs.push_back(a);
+            }
+        }
+
+        if (posArgs.size() >= 3 && posArgs[0] == "--local") {
+            std::string datPath = posArgs[1];
+            std::string selector = posArgs[2];
             bool isNum = !selector.empty() && std::all_of(selector.begin(), selector.end(), ::isdigit);
             auto loaded = isNum
                 ? gd::loadLocalLevelByIndex(datPath, std::stoi(selector))
                 : gd::loadLocalLevelByName(datPath, selector);
             level = std::move(loaded.level);
             title = loaded.name.empty() ? "Local Level" : loaded.name;
-        } else if (argc >= 2 && std::string(argv[1]) != "--demo") {
-            auto loaded = gd::loadLevelFromFile(argv[1]);
+        } else if (!posArgs.empty() && posArgs[0] != "--demo") {
+            auto loaded = gd::loadLevelFromFile(posArgs[0]);
             level = std::move(loaded.level);
             title = loaded.name;
         } else {
@@ -237,6 +252,19 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::cerr << "Error loading level: " << e.what() << "\n";
         return 1;
+    }
+
+    gd::Replay loadedReplay;
+    bool hasReplay = false;
+    if (!replayPath.empty()) {
+        try {
+            loadedReplay = gd::loadReplayFromFile(replayPath);
+            hasReplay = true;
+            title += " [REPLAY]";
+        } catch (const std::exception& e) {
+            std::cerr << "Error loading replay: " << e.what() << "\n";
+            return 1;
+        }
     }
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -260,6 +288,9 @@ int main(int argc, char** argv) {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
     gd::Simulation sim(level);
+    if (hasReplay) {
+        sim.setInputs(loadedReplay.shiftedInputs(replayOffset));
+    }
     std::deque<gd::Vec2> trail1, trail2;
 
     bool running = true;
@@ -281,6 +312,9 @@ int main(int argc, char** argv) {
 
     auto doReset = [&]() {
         sim.reset();
+        if (hasReplay) {
+            sim.setInputs(loadedReplay.shiftedInputs(replayOffset));
+        }
         trail1.clear();
         trail2.clear();
         p1JumpDown = p2JumpDown = leftDown = rightDown = false;
