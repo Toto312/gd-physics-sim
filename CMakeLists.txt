@@ -54,3 +54,7 @@ add_test(NAME dual_mode COMMAND test_dual)
 add_executable(test_move_triggers tests/test_move_triggers.cpp)
 target_link_libraries(test_move_triggers PRIVATE gd_sim)
 add_test(NAME move_triggers COMMAND test_move_triggers)
+
+add_executable(test_spatial_hitboxes tests/test_spatial_hitboxes.cpp)
+target_link_libraries(test_spatial_hitboxes PRIVATE gd_sim)
+add_test(NAME spatial_hitboxes COMMAND test_spatial_hitboxes)

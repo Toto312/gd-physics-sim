@@ -968,14 +968,32 @@ Rect Player::innerRect() const {
     };
 }
 
-bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* overrideRect) {
-    // Core static & moving-block path from PlayerObject::collidedWithObjectInternal (0x1404efd50)
+OBB2D Player::orientedBox() const {
+    float sz = hitboxSize * vehicleSize;
+    return OBB2D::fromCenter(position, sz, sz, 0.0f);
+}
+
+bool Player::collidedWithSolid(float physDt, GameObject& obj, const Rect* overrideRect) {
+    // Core static, moving-block & breakable path from PlayerObject::collidedWithObjectInternal (0x1404efd50)
+    if (obj.isDisabled) {
+        return false;
+    }
+
     Rect pRect = outerRect();
     Rect oRect = overrideRect ? *overrideRect : obj.rect();
 
-    if (!pRect.intersects(oRect)) {
+    if (obj.useOrientedBox && overrideRect == nullptr) {
+        if (!pRect.intersects(obj.broadphaseRect())) {
+            return false;
+        }
+        if (!obj.orientedBox().overlaps(orientedBox())) {
+            return false;
+        }
+    } else if (!pRect.intersects(oRect)) {
         return false;
     }
+
+    bool isBreakable = (obj.type == ObjectType::Breakable);
 
     float platSideTrim = isPlatformer ? 5.0f : 0.0f;
     double snapMargin = (!isPlatformer || wasOnSlope || isOnSlope) ? 10.0 : 5.0;
@@ -1023,7 +1041,7 @@ bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* 
         pRect.height,
     };
 
-    bool canHeadBonk = isPlatformer || isFlyingMode() || isBall() || stateHitHead > 0 || stateFlipGravity > 0;
+    bool canHeadBonk = isPlatformer || isFlyingMode() || isBall() || isBreakable || stateHitHead > 0 || stateFlipGravity > 0;
     bool handledVertical = false;
     bool waveCanSlide = !isWave() || stateDartSlide > 0; // Wave dies on solid blocks unless touching D-block (0x1404f0280)
 
@@ -1045,6 +1063,9 @@ bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* 
                 position.y = static_cast<float>(blockBottom - static_cast<double>(pRect.height * 0.5f));
                 yVelocity = 0.0;
                 lastCollisionTop = obj.id;
+                if (isBreakable) {
+                    obj.isDisabled = true;
+                }
                 handledVertical = true;
             }
         } else {
@@ -1064,6 +1085,9 @@ bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* 
                 position.y = static_cast<float>(blockTop + static_cast<double>(pRect.height * 0.5f));
                 yVelocity = 0.0;
                 lastCollisionTop = obj.id;
+                if (isBreakable) {
+                    obj.isDisabled = true;
+                }
                 handledVertical = true;
             }
         }
@@ -1106,11 +1130,15 @@ bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* 
         return false;
     }
 
-    // Classic mode: 0.3x inner hitbox check -> lethal impact
+    // Classic mode: 0.3x inner hitbox check -> shatter Breakable or lethal impact (0x1404f1da1)
     if (!isPlatformer && !obj.isPassable && innerRect().intersects(oRect)) {
         if (isSpider() && lastSpiderFlipTime != 0.0 &&
             oRect.maxX() < innerRect().maxX() &&
             (totalTime - lastSpiderFlipTime) < 0.03999999910593033) {
+            return true;
+        }
+        if (isBreakable) {
+            obj.isDisabled = true;
             return true;
         }
         isDead = true;
@@ -1120,7 +1148,7 @@ bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* 
     return false;
 }
 
-bool Player::preSlopeCollision(float physDt, const GameObject& slope) {
+bool Player::preSlopeCollision(float physDt, GameObject& slope) {
     // Exact logic of PlayerObject::preSlopeCollision (0x1404ed660)
     if (slope.id == collidingWithSlopeId) {
         return false;
@@ -1181,7 +1209,7 @@ bool Player::preSlopeCollision(float physDt, const GameObject& slope) {
     return handledSide;
 }
 
-void Player::collidedWithSlope(float physDt, const GameObject& slope, bool forced) {
+void Player::collidedWithSlope(float physDt, GameObject& slope, bool forced) {
     // Exact logic of PlayerObject::collidedWithSlopeInternal (0x1404edb90)
     if (!forced && preSlopeCollision(physDt, slope)) {
         return;
@@ -1585,10 +1613,12 @@ void Player::spiderTeleport(const std::vector<GameObject>& objects, float minBou
     auto collectSolids = [&](const Rect& r) {
         std::vector<const GameObject*> res;
         for (const auto& obj : objects) {
-            if (obj.type != ObjectType::Solid && obj.type != ObjectType::Slope) {
+            if (obj.isDisabled || obj.isPassable) {
                 continue;
             }
-            if (obj.isPassable) {
+            if (obj.type != ObjectType::Solid &&
+                obj.type != ObjectType::Breakable &&
+                obj.type != ObjectType::Slope) {
                 continue;
             }
             if (r.intersects(obj.rect())) {
@@ -1606,7 +1636,7 @@ void Player::spiderTeleport(const std::vector<GameObject>& objects, float minBou
 
     std::vector<const GameObject*> hazards;
     for (const auto& obj : objects) {
-        if (obj.type == ObjectType::Hazard && hazardSweep.intersects(obj.rect())) {
+        if (!obj.isDisabled && obj.type == ObjectType::Hazard && hazardSweep.intersects(obj.broadphaseRect())) {
             hazards.push_back(&obj);
         }
     }

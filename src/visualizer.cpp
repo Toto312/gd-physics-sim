@@ -109,8 +109,9 @@ gd::Level buildPlaygroundLevel() {
     lvl.startSpeed = gd::Speed::Normal;
     int id = 1;
 
-    // Jump over spike
+    // Jump over spike, then smash through a Breakable brick block!
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Hazard, .position = {240, 105}, .width = 6, .height = 12});
+    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Breakable, .position = {345, 105}, .width = 30, .height = 30});
 
     // Yellow pad -> elevated platform
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::YellowJumpPad, .position = {420, 93}, .width = 28, .height = 6});
@@ -151,10 +152,12 @@ gd::Level buildPlaygroundLevel() {
         lvl.objects.push_back(plat);
     }
 
-    // Ship portal + corridor obstacles + Dual portal + Solo portal
+    // Ship portal + corridor obstacles (circular sawblade + 45-deg rotated OBB bar) + Dual portal + Solo portal
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::ShipPortal, .position = {1450, 180}, .width = 36, .height = 84});
-    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Solid, .position = {1700, 135}, .width = 30, .height = 90});
-    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Solid, .position = {1950, 315}, .width = 30, .height = 90});
+    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Hazard, .position = {1630, 290}, .width = 56, .height = 56, .objectRadius = 28.0f});
+    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Solid, .position = {1750, 135}, .width = 30, .height = 90});
+    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Hazard, .position = {1875, 225}, .width = 56, .height = 10, .rotationDeg = 45.0f, .useOrientedBox = true});
+    lvl.objects.push_back({.id = id++, .type = gd::ObjectType::Solid, .position = {2000, 315}, .width = 30, .height = 90});
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::CubePortal, .position = {2200, 180}, .width = 36, .height = 84});
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::DualPortal, .position = {2350, 180}, .width = 30, .height = 75});
     lvl.objects.push_back({.id = id++, .type = gd::ObjectType::SoloPortal, .position = {2950, 180}, .width = 30, .height = 75});
@@ -169,6 +172,28 @@ void drawFilledTriangle(SDL_Renderer* r, SDL_FPoint a, SDL_FPoint b, SDL_FPoint 
         {c, col, {0, 0}},
     };
     SDL_RenderGeometry(r, nullptr, verts, 3, nullptr, 0);
+}
+
+void drawFilledQuad(SDL_Renderer* r, const SDL_FPoint pts[4], SDL_Color fillCol, SDL_Color outlineCol) {
+    drawFilledTriangle(r, pts[0], pts[1], pts[2], fillCol);
+    drawFilledTriangle(r, pts[0], pts[2], pts[3], fillCol);
+    SDL_SetRenderDrawColor(r, outlineCol.r, outlineCol.g, outlineCol.b, outlineCol.a);
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        SDL_RenderDrawLineF(r, pts[i].x, pts[i].y, pts[j].x, pts[j].y);
+    }
+}
+
+void drawCircleFilled(SDL_Renderer* r, float cx, float cy, float radius, SDL_Color col) {
+    constexpr int kSegs = 24;
+    SDL_FPoint center{cx, cy};
+    SDL_FPoint prev{cx + radius, cy};
+    for (int i = 1; i <= kSegs; ++i) {
+        float ang = (static_cast<float>(i) / kSegs) * 6.2831853f;
+        SDL_FPoint cur{cx + std::cos(ang) * radius, cy + std::sin(ang) * radius};
+        drawFilledTriangle(r, center, prev, cur, col);
+        prev = cur;
+    }
 }
 
 void drawCircleOutline(SDL_Renderer* r, float cx, float cy, float radius, SDL_Color col) {
@@ -461,34 +486,70 @@ int main(int argc, char** argv) {
 
         // Render visible objects
         for (const auto& obj : sim.objects()) {
-            gd::Rect r = obj.rect();
-            if (r.maxX() < minVisX - 60.0f || r.minX() > maxVisX + 60.0f) {
+            if (obj.isDisabled) {
                 continue;
             }
-            if (r.maxY() < minVisY - 60.0f || r.minY() > maxVisY + 60.0f) {
+            gd::Rect br = obj.broadphaseRect();
+            if (br.maxX() < minVisX - 60.0f || br.minX() > maxVisX + 60.0f) {
+                continue;
+            }
+            if (br.maxY() < minVisY - 60.0f || br.minY() > maxVisY + 60.0f) {
                 continue;
             }
 
+            gd::Rect r = obj.rect();
             float sx = toScreenX(r.minX());
             float sy = toScreenY(r.maxY());
             float sw = r.width * zoom;
             float sh = r.height * zoom;
             SDL_FRect sr{sx, sy, sw, sh};
 
+            auto drawBoxOrOBB = [&](SDL_Color fillCol, SDL_Color outCol) {
+                if (obj.useOrientedBox) {
+                    gd::OBB2D obb = obj.orientedBox();
+                    SDL_FPoint pts[4];
+                    for (int i = 0; i < 4; ++i) {
+                        pts[i] = {toScreenX(obb.corners[i].x), toScreenY(obb.corners[i].y)};
+                    }
+                    drawFilledQuad(ren, pts, fillCol, outCol);
+                } else {
+                    SDL_SetRenderDrawColor(ren, fillCol.r, fillCol.g, fillCol.b, fillCol.a);
+                    SDL_RenderFillRectF(ren, &sr);
+                    SDL_SetRenderDrawColor(ren, outCol.r, outCol.g, outCol.b, outCol.a);
+                    SDL_RenderDrawRectF(ren, &sr);
+                }
+            };
+
             switch (obj.type) {
                 case gd::ObjectType::Solid: {
                     bool moved = !obj.groups.empty();
-                    SDL_SetRenderDrawColor(ren, moved ? 60 : 40, moved ? 130 : 95, moved ? 210 : 170, 200);
-                    SDL_RenderFillRectF(ren, &sr);
-                    SDL_SetRenderDrawColor(ren, 150, 210, 255, 255);
-                    SDL_RenderDrawRectF(ren, &sr);
+                    drawBoxOrOBB(
+                        SDL_Color{moved ? static_cast<Uint8>(60) : static_cast<Uint8>(40),
+                                  moved ? static_cast<Uint8>(130) : static_cast<Uint8>(95),
+                                  moved ? static_cast<Uint8>(210) : static_cast<Uint8>(170), 200},
+                        SDL_Color{150, 210, 255, 255}
+                    );
+                    break;
+                }
+                case gd::ObjectType::Breakable: {
+                    drawBoxOrOBB(SDL_Color{195, 110, 50, 210}, SDL_Color{255, 190, 115, 255});
+                    if (!obj.useOrientedBox) {
+                        SDL_SetRenderDrawColor(ren, 255, 190, 115, 160);
+                        SDL_RenderDrawLineF(ren, sx + 3, sy + 3, sx + sw - 3, sy + sh - 3);
+                        SDL_RenderDrawLineF(ren, sx + sw - 3, sy + 3, sx + 3, sy + sh - 3);
+                    }
                     break;
                 }
                 case gd::ObjectType::Hazard: {
-                    SDL_SetRenderDrawColor(ren, 235, 55, 70, 210);
-                    SDL_RenderFillRectF(ren, &sr);
-                    SDL_SetRenderDrawColor(ren, 255, 150, 150, 255);
-                    SDL_RenderDrawRectF(ren, &sr);
+                    if (obj.objectRadius > 0.0f) {
+                        float cx = toScreenX(obj.position.x);
+                        float cy = toScreenY(obj.position.y);
+                        float rad = obj.objectRadius * zoom;
+                        drawCircleFilled(ren, cx, cy, rad, SDL_Color{235, 55, 70, 165});
+                        drawCircleOutline(ren, cx, cy, rad, SDL_Color{255, 160, 160, 255});
+                    } else {
+                        drawBoxOrOBB(SDL_Color{235, 55, 70, 210}, SDL_Color{255, 150, 150, 255});
+                    }
                     break;
                 }
                 case gd::ObjectType::Slope: {

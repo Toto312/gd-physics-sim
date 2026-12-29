@@ -166,6 +166,161 @@ void Simulation::reset() {
     totalTime_ = 0.0;
     extraDelta_ = 0.0;
     timeWarp_ = 1.0f;
+
+    rebuildSpatialGrid();
+}
+
+void Simulation::rebuildSpatialGrid() {
+    // Mirrors GJBaseGameLayer::m_nonEffectObjects (100x100u X/Y sections) + m_calcNonEffectObjects
+    spatialGrid_.clear();
+    dynamicIndices_.clear();
+    xLineMoveTriggerIndices_.clear();
+
+    std::unordered_set<int> movedGroups;
+    for (const auto& obj : objects_) {
+        if (obj.type == ObjectType::MoveTrigger && obj.moveTrigger.targetGroupId > 0) {
+            movedGroups.insert(obj.moveTrigger.targetGroupId);
+        }
+    }
+
+    for (size_t i = 0; i < objects_.size(); ++i) {
+        const auto& obj = objects_[i];
+        if (obj.type == ObjectType::MoveTrigger && !obj.moveTrigger.touchTriggered) {
+            xLineMoveTriggerIndices_.push_back(i);
+            continue;
+        }
+
+        bool isDynamic = false;
+        for (int g : obj.groups) {
+            if (movedGroups.count(g) != 0) {
+                isDynamic = true;
+                break;
+            }
+        }
+
+        if (isDynamic) {
+            dynamicIndices_.push_back(i);
+        } else {
+            Rect br = obj.broadphaseRect();
+            int minSx = static_cast<int>(std::floor(br.minX() * kSectionFactor));
+            int maxSx = static_cast<int>(std::floor(br.maxX() * kSectionFactor));
+            int minSy = static_cast<int>(std::floor(br.minY() * kSectionFactor));
+            int maxSy = static_cast<int>(std::floor(br.maxY() * kSectionFactor));
+            for (int sx = minSx; sx <= maxSx; ++sx) {
+                for (int sy = minSy; sy <= maxSy; ++sy) {
+                    spatialGrid_[packCell(sx, sy)].push_back(i);
+                }
+            }
+        }
+    }
+
+    queryStamps_.assign(objects_.size(), 0);
+    currentQueryStamp_ = 0;
+    nearbyScratch_.reserve(64);
+    solidScratch_.reserve(32);
+    hazardScratch_.reserve(32);
+}
+
+void Simulation::gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>& outIndices) {
+    outIndices.clear();
+    ++currentQueryStamp_;
+    if (currentQueryStamp_ == 0) {
+        std::fill(queryStamps_.begin(), queryStamps_.end(), 0);
+        currentQueryStamp_ = 1;
+    }
+
+    // Small 16u query padding ensures slope snaps & boundary-adjacent objects are never missed
+    constexpr float kPad = 16.0f;
+    int minSx = static_cast<int>(std::floor((queryRect.minX() - kPad) * kSectionFactor));
+    int maxSx = static_cast<int>(std::floor((queryRect.maxX() + kPad) * kSectionFactor));
+    int minSy = static_cast<int>(std::floor((queryRect.minY() - kPad) * kSectionFactor));
+    int maxSy = static_cast<int>(std::floor((queryRect.maxY() + kPad) * kSectionFactor));
+
+    for (int sx = minSx; sx <= maxSx; ++sx) {
+        for (int sy = minSy; sy <= maxSy; ++sy) {
+            auto it = spatialGrid_.find(packCell(sx, sy));
+            if (it == spatialGrid_.end()) {
+                continue;
+            }
+            for (size_t idx : it->second) {
+                if (objects_[idx].isDisabled) {
+                    continue;
+                }
+                if (queryStamps_[idx] != currentQueryStamp_) {
+                    queryStamps_[idx] = currentQueryStamp_;
+                    outIndices.push_back(idx);
+                }
+            }
+        }
+    }
+
+    for (size_t idx : dynamicIndices_) {
+        if (objects_[idx].isDisabled) {
+            continue;
+        }
+        if (queryStamps_[idx] != currentQueryStamp_) {
+            queryStamps_[idx] = currentQueryStamp_;
+            outIndices.push_back(idx);
+        }
+    }
+
+    // Preserve exact deterministic level-array order across candidate checks
+    if (outIndices.size() > 1) {
+        std::sort(outIndices.begin(), outIndices.end());
+    }
+}
+
+bool Simulation::playerCircleCollision(const Player& p, const GameObject& obj) const {
+    // Exact implementation of GJBaseGameLayer::playerCircleCollision (0x140318cd0)
+    Rect pRect = p.outerRect();
+    float r = obj.objectRadius;
+    float cx = obj.position.x;
+    float cy = obj.position.y;
+
+    if (level_.fixRadiusCollision) {
+        float dx = p.position.x - cx;
+        float dy = p.position.y - cy;
+        float sumR = pRect.width * 0.5f + r;
+        return (dx * dx + dy * dy) <= (sumR * sumR);
+    }
+
+    // Pre-2.2 radius check: player rect contains circle center OR any corner within < radius
+    if (cx >= pRect.minX() && cx <= pRect.maxX() &&
+        cy >= pRect.minY() && cy <= pRect.maxY()) {
+        return true;
+    }
+    float rSq = r * r;
+    const Vec2 corners[4] = {
+        {pRect.minX(), pRect.minY()},
+        {pRect.maxX(), pRect.minY()},
+        {pRect.maxX(), pRect.maxY()},
+        {pRect.minX(), pRect.maxY()},
+    };
+    for (const Vec2& c : corners) {
+        float dx = c.x - cx;
+        float dy = c.y - cy;
+        if (dx * dx + dy * dy < rSq) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Simulation::playerIntersectsHazard(const Player& p, const GameObject& obj) const {
+    if (obj.isDisabled) {
+        return false;
+    }
+    if (obj.objectRadius > 0.0f) {
+        return playerCircleCollision(p, obj);
+    }
+    Rect pRect = p.outerRect();
+    if (obj.useOrientedBox) {
+        if (!pRect.intersects(obj.broadphaseRect())) {
+            return false;
+        }
+        return obj.orientedBox().overlaps(p.orientedBox());
+    }
+    return pRect.intersects(obj.rect());
 }
 
 void Simulation::setInputs(std::vector<InputEvent> events) {
@@ -215,13 +370,14 @@ void Simulation::applyGroupMove(int groupId, float dx, float dy) {
     if (groupId <= 0 || (dx == 0.0f && dy == 0.0f)) {
         return;
     }
-    for (auto& obj : objects_) {
+    for (size_t idx : dynamicIndices_) {
+        auto& obj = objects_[idx];
         if (objectHasGroup(obj, groupId)) {
             obj.position.x += dx;
             obj.position.y += dy;
 
-            // Carry player horizontally in platformer mode when standing on this moving solid
-            if (obj.type == ObjectType::Solid && level_.isPlatformer) {
+            // Carry player horizontally in platformer mode when standing on this moving solid/breakable
+            if ((obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) && level_.isPlatformer) {
                 if (player_.prevCollisionBottom == obj.id && player_.isOnGround) {
                     player_.position.x += dx;
                     player_.position.y += dy;
@@ -284,16 +440,14 @@ void Simulation::triggerMoveCommand(const GameObject& trigger) {
 }
 
 void Simulation::processMoveTriggers(double stepDt) {
-    // 1) Save every object's previous position before applying moves this tick
-    for (auto& obj : objects_) {
-        obj.lastPosition = obj.position;
+    // 1) Save previous position only for dynamic objects (O(D) instead of O(N))
+    for (size_t idx : dynamicIndices_) {
+        objects_[idx].lastPosition = objects_[idx].position;
     }
 
-    // 2) Fire X-line Move triggers when player1 crosses trigger.position.x
-    for (const auto& obj : objects_) {
-        if (obj.type != ObjectType::MoveTrigger || obj.moveTrigger.touchTriggered) {
-            continue;
-        }
+    // 2) Fire X-line Move triggers when player1 crosses trigger.position.x (O(T))
+    for (size_t idx : xLineMoveTriggerIndices_) {
+        const auto& obj = objects_[idx];
         if (triggeredMoveIds_.count(obj.id) != 0) {
             continue;
         }
@@ -501,11 +655,22 @@ void Simulation::playerTouchedRing(Player& p, const GameObject& orb) {
     }
 }
 
-void Simulation::collisionCheckNonSolids(Player& p, float physDt) {
+void Simulation::collisionCheckCandidates(Player& p, float physDt) {
     Rect pRect = p.outerRect();
+    solidScratch_.clear();
+    hazardScratch_.clear();
 
-    for (const auto& obj : objects_) {
-        if (obj.type == ObjectType::Solid || obj.type == ObjectType::Hazard) {
+    for (size_t idx : nearbyScratch_) {
+        GameObject& obj = objects_[idx];
+        if (obj.isDisabled) {
+            continue;
+        }
+        if (obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) {
+            solidScratch_.push_back(idx);
+            continue;
+        }
+        if (obj.type == ObjectType::Hazard) {
+            hazardScratch_.push_back(idx);
             continue;
         }
         if (obj.type == ObjectType::MoveTrigger && !obj.moveTrigger.touchTriggered) {
@@ -517,9 +682,14 @@ void Simulation::collisionCheckNonSolids(Player& p, float physDt) {
             continue;
         }
 
-        Rect testRect = (obj.type == ObjectType::Slope) ? obj.rect(2.0f, 2.0f) : obj.rect();
+        Rect testRect = obj.broadphaseRect();
         if (!pRect.intersects(testRect)) {
             continue;
+        }
+        if (obj.useOrientedBox && obj.type != ObjectType::Slope && obj.objectRadius <= 0.0f) {
+            if (!obj.orientedBox().overlaps(p.orientedBox())) {
+                continue;
+            }
         }
 
         switch (obj.type) {
@@ -756,30 +926,41 @@ bool Simulation::checkCollisions(Player& p, float physDt) {
         return true;
     }
 
-    // 1) Non-solid objects: slopes, pads, orbs, portals, touch-triggers
-    collisionCheckNonSolids(p, physDt);
+    // 1) Gather spatial-grid + dynamic candidates and process non-solids (slopes, pads, orbs, portals)
+    float preY = p.position.y;
+    gatherNearbyObjects(p.outerRect(), nearbyScratch_);
+    collisionCheckCandidates(p, physDt);
     if (p.isDead) {
         return true;
     }
 
-    // 2) Solid objects
-    for (const auto& obj : objects_) {
-        if (obj.type != ObjectType::Solid) {
-            continue;
+    // If a Spider pad/orb teleported the player to a distant Y, refresh nearby solids/hazards at destination
+    if (std::abs(p.position.y - preY) > 16.0f) {
+        gatherNearbyObjects(p.outerRect(), nearbyScratch_);
+        solidScratch_.clear();
+        hazardScratch_.clear();
+        for (size_t idx : nearbyScratch_) {
+            const auto& obj = objects_[idx];
+            if (obj.isDisabled) continue;
+            if (obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) {
+                solidScratch_.push_back(idx);
+            } else if (obj.type == ObjectType::Hazard) {
+                hazardScratch_.push_back(idx);
+            }
         }
-        p.collidedWithSolid(physDt, obj);
+    }
+
+    // 2) Solid & Breakable objects (m_solidCollisionObjects)
+    for (size_t idx : solidScratch_) {
+        p.collidedWithSolid(physDt, objects_[idx]);
         if (p.isDead) {
             return true;
         }
     }
 
-    // 3) Hazard objects
-    Rect pRect = p.outerRect();
-    for (const auto& obj : objects_) {
-        if (obj.type != ObjectType::Hazard) {
-            continue;
-        }
-        if (pRect.intersects(obj.rect())) {
+    // 3) Hazard objects (m_hazardCollisionObjects: AABB, OBB2D SAT, or playerCircleCollision)
+    for (size_t idx : hazardScratch_) {
+        if (playerIntersectsHazard(p, objects_[idx])) {
             p.isDead = true;
             return true;
         }

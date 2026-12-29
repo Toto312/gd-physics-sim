@@ -3,6 +3,7 @@
 #include "gd/player.hpp"
 #include "gd/types.hpp"
 
+#include <unordered_map>
 #include <vector>
 
 namespace gd {
@@ -18,6 +19,7 @@ struct Level {
     bool startDual = false;
     bool twoPlayerMode = false;
     bool unlinkDualGravity = false;
+    bool fixRadiusCollision = true; // 2.2 LevelSettingsObject::m_fixRadiusCollision (0x140318cd0)
 };
 
 struct TickSnapshot {
@@ -97,7 +99,7 @@ private:
     void processInputsForTick(int tick);
     void handleButton(bool down, PlayerButton button, bool isPlayer1);
     bool checkCollisions(Player& p, float physDt);
-    void collisionCheckNonSolids(Player& p, float physDt);
+    void collisionCheckCandidates(Player& p, float physDt);
     void triggerPad(Player& p, const GameObject& pad);
     void playerTouchedRing(Player& p, const GameObject& orb);
     void activateModePortal(Player& p, GameMode newMode, const GameObject* portal);
@@ -107,8 +109,28 @@ private:
     void processMoveTriggers(double stepDt);
     void applyGroupMove(int groupId, float dx, float dy);
 
+    // Spatial hash grid mirroring GJBaseGameLayer::m_nonEffectObjects (100x100u sections)
+    static constexpr float kSectionSize = 100.0f;
+    static constexpr float kSectionFactor = 1.0f / kSectionSize;
+    static int64_t packCell(int sx, int sy) {
+        return (static_cast<int64_t>(sx) << 32) | static_cast<uint32_t>(sy);
+    }
+    void rebuildSpatialGrid();
+    void gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>& outIndices);
+    bool playerCircleCollision(const Player& p, const GameObject& obj) const;
+    bool playerIntersectsHazard(const Player& p, const GameObject& obj) const;
+
     Level level_;
     std::vector<GameObject> objects_; // Live mutable copy of level_.objects (updated by Move triggers)
+    std::unordered_map<int64_t, std::vector<size_t>> spatialGrid_; // Static objects per 100x100 section
+    std::vector<size_t> dynamicIndices_;                           // Objects belonging to moved groups
+    std::vector<size_t> xLineMoveTriggerIndices_;                  // Non-touch Move triggers
+    std::vector<uint32_t> queryStamps_;                            // Zero-alloc dedup per tick
+    uint32_t currentQueryStamp_ = 0;
+    std::vector<size_t> nearbyScratch_;                            // Reused per-tick candidate buffer
+    std::vector<size_t> solidScratch_;                             // Reused per-tick solid candidates
+    std::vector<size_t> hazardScratch_;                            // Reused per-tick hazard candidates
+
     std::vector<ActiveMoveAction> activeMoves_;
     std::unordered_set<int> triggeredMoveIds_;
     Player player_;

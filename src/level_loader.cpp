@@ -148,6 +148,7 @@ struct ObjectSpec {
     Speed portalSpeed = Speed::Normal;
     bool isSlope = false;
     bool slopeHazard = false;
+    float objectRadius = 0.0f; // > 0 for circular hazards (sawblades, spikeballs, fireballs)
 };
 
 // Maps real Geometry Dash Object IDs (key "1") to physics specs derived from GameObject::customSetup (0x14028e020)
@@ -165,13 +166,17 @@ ObjectSpec lookupObjectSpec(int gdId) {
         case 1193: case 1194: case 1195: case 1196: case 1197: case 1198:
             return {true, ObjectType::Solid, 30.0f, 30.0f};
 
+        // Breakable brick block (GameObjectType::Breakable, 0x14028e020 case 0x21)
+        case 143:
+            return {true, ObjectType::Breakable, 30.0f, 30.0f};
+
         // Slabs (30x15 top half of grid tile)
         case 40: case 195: case 369: case 466: case 667: case 742: case 1185:
             return {true, ObjectType::Solid, 30.0f, 15.0f, 7.5f};
 
         // Standard spikes (0.2 x 0.4 of 30x30 = 6 x 12)
-        case 8: case 144: case 145: case 205: case 216: case 217: case 218:
-        case 458: case 1715:
+        case 8: case 144: case 145: case 177: case 178: case 179:
+        case 205: case 216: case 217: case 218: case 458: case 1715:
             return {true, ObjectType::Hazard, 6.0f, 12.0f};
 
         // Short / half spikes (6 x 6)
@@ -186,11 +191,21 @@ ObjectSpec lookupObjectSpec(int gdId) {
         case 9: case 61: case 135: case 243: case 244: case 1716: case 1717: case 1718:
             return {true, ObjectType::Hazard, 9.0f, 5.0f};
 
-        // Sawblades / circular hazards
-        case 88: case 183: case 678: return {true, ObjectType::Hazard, 56.0f, 56.0f};
-        case 89: case 184: case 679: return {true, ObjectType::Hazard, 38.0f, 38.0f};
-        case 98: case 185: case 680: return {true, ObjectType::Hazard, 24.0f, 24.0f};
-        case 186: case 187: case 188: return {true, ObjectType::Hazard, 40.0f, 40.0f};
+        // Sawblades & circular hazards (uses exact playerCircleCollision, 0x140318cd0)
+        case 88: case 183: case 678: case 740: case 1705: case 1734:
+            return {true, ObjectType::Hazard, 56.0f, 56.0f, 0.0f, Speed::Normal, false, false, 28.0f};
+        case 89: case 184: case 679: case 741: case 1706: case 1735:
+            return {true, ObjectType::Hazard, 38.0f, 38.0f, 0.0f, Speed::Normal, false, false, 19.0f};
+        case 98: case 185: case 680: case 1707: case 1736:
+            return {true, ObjectType::Hazard, 24.0f, 24.0f, 0.0f, Speed::Normal, false, false, 12.0f};
+        case 186: case 1708:
+            return {true, ObjectType::Hazard, 40.0f, 40.0f, 0.0f, Speed::Normal, false, false, 20.0f};
+        case 187: case 1709:
+            return {true, ObjectType::Hazard, 30.0f, 30.0f, 0.0f, Speed::Normal, false, false, 15.0f};
+        case 188: case 1710:
+            return {true, ObjectType::Hazard, 20.0f, 20.0f, 0.0f, Speed::Normal, false, false, 10.0f};
+        case 1711: case 1712: case 1713: case 1714:
+            return {true, ObjectType::Hazard, 12.0f, 12.0f, 0.0f, Speed::Normal, false, false, 6.0f};
 
         // Jump & Gravity Pads
         case 35:   return {true, ObjectType::YellowJumpPad, 28.0f, 6.0f, -12.0f};
@@ -437,9 +452,13 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         float w = spec.width * std::abs(scaleX);
                         float h = spec.height * std::abs(scaleY);
 
-                        // Swap width/height on 90°/270° rotated non-slope objects
+                        float rem90 = std::fmod(std::abs(rot), 90.0f);
+                        bool isNonOrthogonalRot = (rem90 > 0.01f && rem90 < 89.99f);
+                        bool useOBB = (!spec.isSlope && spec.objectRadius <= 0.0f && isNonOrthogonalRot);
+
+                        // Swap width/height only on exact 90°/270° rotated non-slope, non-OBB objects
                         int rotSteps = ((static_cast<int>(std::round(rot / 90.0f)) % 4) + 4) % 4;
-                        if (!spec.isSlope && (rotSteps == 1 || rotSteps == 3)) {
+                        if (!spec.isSlope && !useOBB && (rotSteps == 1 || rotSteps == 3)) {
                             std::swap(w, h);
                         }
 
@@ -456,6 +475,8 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         obj.flipY = flipY;
                         obj.isPassable = noTouch;
                         obj.multiActivate = multi;
+                        obj.objectRadius = spec.objectRadius * std::max(std::abs(scaleX), std::abs(scaleY));
+                        obj.useOrientedBox = useOBB;
                         obj.portalSpeed = spec.portalSpeed;
                         obj.facingDown = flipY || (rotSteps == 2);
                         obj.freeModePortal = kv.count("111") && parseInt(kv["111"], 0) != 0;

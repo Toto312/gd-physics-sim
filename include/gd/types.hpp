@@ -75,8 +75,9 @@ enum class SlopeDirection : int {
 };
 
 enum class ObjectType : uint8_t {
-    // Solids, hazards, slopes
+    // Solids, breakables, hazards, slopes
     Solid,
+    Breakable,
     Hazard,
     Slope,
 
@@ -185,6 +186,77 @@ constexpr bool isOrbType(ObjectType t) {
     }
 }
 
+struct OBB2D {
+    Vec2 center{};
+    Vec2 corners[4]{};
+    Vec2 edges[2]{};
+    double projections[2]{0.0, 0.0};
+
+    // Exact implementation of OBB2D::calculateWithCenter (0x14007b480)
+    static OBB2D fromCenter(Vec2 c, float w, float h, float angleRad) {
+        OBB2D box;
+        box.center = c;
+        float ca = std::cos(angleRad);
+        float sa = std::sin(angleRad);
+        Vec2 axisX{ca * (w * 0.5f), sa * (w * 0.5f)};
+        Vec2 axisY{-sa * (h * 0.5f), ca * (h * 0.5f)};
+
+        box.corners[0] = {c.x - axisX.x - axisY.x, c.y - axisX.y - axisY.y};
+        box.corners[1] = {c.x + axisX.x - axisY.x, c.y + axisX.y - axisY.y};
+        box.corners[2] = {c.x + axisX.x + axisY.x, c.y + axisX.y + axisY.y};
+        box.corners[3] = {c.x - axisX.x + axisY.x, c.y - axisX.y + axisY.y};
+
+        Vec2 e0{box.corners[1].x - box.corners[0].x, box.corners[1].y - box.corners[0].y};
+        Vec2 e1{box.corners[3].x - box.corners[0].x, box.corners[3].y - box.corners[0].y};
+        float len0Sq = e0.x * e0.x + e0.y * e0.y;
+        float len1Sq = e1.x * e1.x + e1.y * e1.y;
+        if (len0Sq > 1e-8f) {
+            box.edges[0] = {e0.x / len0Sq, e0.y / len0Sq};
+        }
+        if (len1Sq > 1e-8f) {
+            box.edges[1] = {e1.x / len1Sq, e1.y / len1Sq};
+        }
+        box.projections[0] = static_cast<double>(box.edges[0].x * box.corners[0].x + box.edges[0].y * box.corners[0].y);
+        box.projections[1] = static_cast<double>(box.edges[1].x * box.corners[0].x + box.edges[1].y * box.corners[0].y);
+        return box;
+    }
+
+    // Exact implementation of OBB2D::overlaps1Way (0x14007bb70)
+    bool overlaps1Way(const OBB2D& other) const {
+        for (int a = 0; a < 2; ++a) {
+            float ex = edges[a].x;
+            float ey = edges[a].y;
+            double tMin = static_cast<double>(ex * other.corners[0].x + ey * other.corners[0].y);
+            double tMax = tMin;
+            for (int i = 1; i < 4; ++i) {
+                double t = static_cast<double>(ex * other.corners[i].x + ey * other.corners[i].y);
+                if (t < tMin) tMin = t;
+                if (t > tMax) tMax = t;
+            }
+            if (projections[a] + 1.0 < tMin || tMax < projections[a]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool overlaps(const OBB2D& other) const {
+        return overlaps1Way(other) && other.overlaps1Way(*this);
+    }
+
+    Rect boundingAABB() const {
+        float minX = corners[0].x, maxX = corners[0].x;
+        float minY = corners[0].y, maxY = corners[0].y;
+        for (int i = 1; i < 4; ++i) {
+            if (corners[i].x < minX) minX = corners[i].x;
+            if (corners[i].x > maxX) maxX = corners[i].x;
+            if (corners[i].y < minY) minY = corners[i].y;
+            if (corners[i].y > maxY) maxY = corners[i].y;
+        }
+        return Rect{minX, minY, maxX - minX, maxY - minY};
+    }
+};
+
 struct GameObject {
     int id = 0;
     int gdObjectId = 0; // Original Geometry Dash object ID (key "1"), 0 if synthetic
@@ -200,8 +272,13 @@ struct GameObject {
 
     bool isPassable = false;
     bool isIceBlock = false;
+    bool isDisabled = false; // Set true when a Breakable block is shattered
     bool multiActivate = false;
     bool claimTouch = false; // RingObject::m_claimTouch
+
+    // Circular hazard & rotated OBB hitbox properties (0x140318cd0, 0x14007b480)
+    float objectRadius = 0.0f; // > 0 for sawblades / circular hazards (uses playerCircleCollision)
+    bool useOrientedBox = false; // true for non-90-deg rotated objects (uses OBB2D SAT)
 
     // Slope properties
     SlopeDirection slopeDir = SlopeDirection::FloorUphill;
@@ -235,6 +312,31 @@ struct GameObject {
             w,
             h,
         };
+    }
+
+    // Oriented bounding box in world space (GD clockwise degrees -> CCW radians = -rotationDeg * pi/180)
+    OBB2D orientedBox() const {
+        constexpr float kDegToRad = 0.017453292519943295f;
+        return OBB2D::fromCenter(position, width, height, -rotationDeg * kDegToRad);
+    }
+
+    // Enclosing axis-aligned broadphase box (handles circles, rotated OBBs, and 2x slopes)
+    Rect broadphaseRect() const {
+        if (objectRadius > 0.0f) {
+            return Rect{
+                position.x - objectRadius,
+                position.y - objectRadius,
+                objectRadius * 2.0f,
+                objectRadius * 2.0f,
+            };
+        }
+        if (type == ObjectType::Slope) {
+            return rect(2.0f, 2.0f);
+        }
+        if (useOrientedBox) {
+            return orientedBox().boundingAABB();
+        }
+        return rect();
     }
 
     // Exact implementation of GameObject::slopeYPos (0x14029e2b0)

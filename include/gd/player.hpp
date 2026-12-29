@@ -192,14 +192,15 @@ struct Player {
 
     // Ground, solid & slope collisions (0x1404fa250, 0x1404efd50, 0x1404ed660, 0x1404edb90, 0x1404eb830)
     void hitGround(const GameObject* obj, bool notFlipped);
-    bool collidedWithSolid(float physDt, const GameObject& obj, const Rect* overrideRect = nullptr);
-    bool preSlopeCollision(float physDt, const GameObject& slope);
-    void collidedWithSlope(float physDt, const GameObject& slope, bool forced = false);
+    bool collidedWithSolid(float physDt, GameObject& obj, const Rect* overrideRect = nullptr);
+    bool preSlopeCollision(float physDt, GameObject& slope);
+    void collidedWithSlope(float physDt, GameObject& slope, bool forced = false);
     void postCollision(float physDt);
 
-    // Hitboxes (0x140294840)
+    // Hitboxes (0x140294840, 0x14007b480)
     Rect outerRect() const;
     Rect innerRect() const;
+    OBB2D orientedBox() const;
 };
 
 } // namespace gd
