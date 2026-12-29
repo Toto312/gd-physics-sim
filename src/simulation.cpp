@@ -259,10 +259,16 @@ void Simulation::gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>&
 
     // Small 16u query padding ensures slope snaps & boundary-adjacent objects are never missed
     constexpr float kPad = 16.0f;
-    int minSx = static_cast<int>(std::floor((queryRect.minX() - kPad) * kSectionFactor));
-    int maxSx = static_cast<int>(std::floor((queryRect.maxX() + kPad) * kSectionFactor));
-    int minSy = static_cast<int>(std::floor((queryRect.minY() - kPad) * kSectionFactor));
-    int maxSy = static_cast<int>(std::floor((queryRect.maxY() + kPad) * kSectionFactor));
+    Rect paddedQuery{
+        queryRect.x - kPad,
+        queryRect.y - kPad,
+        queryRect.width + kPad * 2.0f,
+        queryRect.height + kPad * 2.0f,
+    };
+    int minSx = static_cast<int>(std::floor(paddedQuery.minX() * kSectionFactor));
+    int maxSx = static_cast<int>(std::floor(paddedQuery.maxX() * kSectionFactor));
+    int minSy = static_cast<int>(std::floor(paddedQuery.minY() * kSectionFactor));
+    int maxSy = static_cast<int>(std::floor(paddedQuery.maxY() * kSectionFactor));
 
     for (int sx = minSx; sx <= maxSx; ++sx) {
         for (int sy = minSy; sy <= maxSy; ++sy) {
@@ -283,7 +289,12 @@ void Simulation::gatherNearbyObjects(const Rect& queryRect, std::vector<size_t>&
     }
 
     for (size_t idx : dynamicIndices_) {
-        if (objects_[idx].isDisabled()) {
+        const auto& obj = objects_[idx];
+        if (obj.isDisabled()) {
+            continue;
+        }
+        // Fast AABB reject so levels with thousands of Move-grouped objects stay O(1) per tick
+        if (!paddedQuery.intersects(obj.broadphaseRect())) {
             continue;
         }
         if (queryStamps_[idx] != currentQueryStamp_) {
@@ -406,6 +417,7 @@ void Simulation::applyGroupMove(int groupId, float dx, float dy) {
         auto& obj = objects_[idx];
         obj.position.x += dx;
         obj.position.y += dy;
+        dirtyLastPosIndices_.push_back(idx);
 
         // Carry player horizontally in platformer mode when standing on this moving solid/breakable
         if ((obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) && level_.isPlatformer) {
@@ -455,6 +467,7 @@ void Simulation::applyGroupRotate(int targetGroupId, int centerGroupId, float de
             float dy = newY - obj.position.y;
             obj.position.x = newX;
             obj.position.y = newY;
+            dirtyLastPosIndices_.push_back(idx);
 
             if ((obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) && level_.isPlatformer) {
                 if (player_.prevCollisionBottom == obj.id && player_.isOnGround) {
@@ -640,9 +653,12 @@ void Simulation::triggerMoveCommand(const GameObject& trigger) {
 }
 
 void Simulation::processTriggers(double stepDt) {
-    // 1) Save previous position only for dynamic objects (O(D) instead of O(N))
-    for (size_t idx : dynamicIndices_) {
-        objects_[idx].lastPosition = objects_[idx].position;
+    // 1) Sync lastPosition only for objects that actually moved on the previous tick
+    if (!dirtyLastPosIndices_.empty()) {
+        for (size_t idx : dirtyLastPosIndices_) {
+            objects_[idx].lastPosition = objects_[idx].position;
+        }
+        dirtyLastPosIndices_.clear();
     }
 
     // 2) Fire X-line triggers when player1 crosses trigger.position.x (O(T))
@@ -1343,6 +1359,129 @@ void Simulation::runTicks(int count, std::vector<TickSnapshot>* trace) {
         if (playerDied_) {
             break;
         }
+    }
+}
+
+SimulationState Simulation::captureState() const {
+    auto ptrToIndex = [&](const GameObject* ptr) -> int {
+        if (!ptr || objects_.empty()) return -1;
+        const GameObject* base = objects_.data();
+        if (ptr >= base && ptr < base + objects_.size()) {
+            return static_cast<int>(ptr - base);
+        }
+        return -1;
+    };
+
+    SimulationState st;
+    st.player1 = player_;
+    st.player2 = player2_;
+    st.p1CurrentSlopeIdx = ptrToIndex(player_.currentSlope);
+    st.p1DashRingIdx = ptrToIndex(player_.dashRing);
+    st.p1TouchingRingIndices.reserve(player_.touchingRings.size());
+    for (const GameObject* r : player_.touchingRings) {
+        int idx = ptrToIndex(r);
+        if (idx >= 0) st.p1TouchingRingIndices.push_back(idx);
+    }
+    st.p2CurrentSlopeIdx = ptrToIndex(player2_.currentSlope);
+    st.p2DashRingIdx = ptrToIndex(player2_.dashRing);
+    st.p2TouchingRingIndices.reserve(player2_.touchingRings.size());
+    for (const GameObject* r : player2_.touchingRings) {
+        int idx = ptrToIndex(r);
+        if (idx >= 0) st.p2TouchingRingIndices.push_back(idx);
+    }
+
+    st.isDualMode = isDualMode_;
+    st.playerDied = playerDied_;
+    st.nextInputIdx = nextInputIdx_;
+    st.tickIndex = tickIndex_;
+    st.totalTime = totalTime_;
+    st.extraDelta = extraDelta_;
+    st.timeWarp = timeWarp_;
+    st.flyGroundActive = flyGroundActive_;
+    st.isFreeMode = isFreeMode_;
+    st.minPortalY = minPortalY_;
+    st.maxPortalY = maxPortalY_;
+    st.dualPortalY = dualPortalY_;
+
+    st.activeMoves = activeMoves_;
+    st.activeRotates = activeRotates_;
+    st.pendingSpawns = pendingSpawns_;
+    st.triggeredIds = triggeredIds_;
+
+    st.dynamicObjects.reserve(dynamicIndices_.size());
+    for (size_t idx : dynamicIndices_) {
+        const auto& o = objects_[idx];
+        st.dynamicObjects.push_back(DynamicObjectState{
+            idx, o.position, o.lastPosition, o.rotationDeg, o.useOrientedBox
+        });
+    }
+
+    for (size_t i = 0; i < objects_.size(); ++i) {
+        if (objects_[i].isBroken) st.brokenIndices.push_back(i);
+        if (objects_[i].isToggledOff) st.toggledOffIndices.push_back(i);
+    }
+    return st;
+}
+
+void Simulation::restoreState(const SimulationState& st) {
+    auto indexToPtr = [&](int idx) -> const GameObject* {
+        if (idx < 0 || static_cast<size_t>(idx) >= objects_.size()) return nullptr;
+        return &objects_[static_cast<size_t>(idx)];
+    };
+
+    player_ = st.player1;
+    player2_ = st.player2;
+    player_.currentSlope = indexToPtr(st.p1CurrentSlopeIdx);
+    player_.dashRing = indexToPtr(st.p1DashRingIdx);
+    player_.touchingRings.clear();
+    player_.touchingRings.reserve(st.p1TouchingRingIndices.size());
+    for (int idx : st.p1TouchingRingIndices) {
+        if (const auto* p = indexToPtr(idx)) player_.touchingRings.push_back(p);
+    }
+    player2_.currentSlope = indexToPtr(st.p2CurrentSlopeIdx);
+    player2_.dashRing = indexToPtr(st.p2DashRingIdx);
+    player2_.touchingRings.clear();
+    player2_.touchingRings.reserve(st.p2TouchingRingIndices.size());
+    for (int idx : st.p2TouchingRingIndices) {
+        if (const auto* p = indexToPtr(idx)) player2_.touchingRings.push_back(p);
+    }
+
+    isDualMode_ = st.isDualMode;
+    playerDied_ = st.playerDied;
+    nextInputIdx_ = st.nextInputIdx;
+    tickIndex_ = st.tickIndex;
+    totalTime_ = st.totalTime;
+    extraDelta_ = st.extraDelta;
+    timeWarp_ = st.timeWarp;
+    flyGroundActive_ = st.flyGroundActive;
+    isFreeMode_ = st.isFreeMode;
+    minPortalY_ = st.minPortalY;
+    maxPortalY_ = st.maxPortalY;
+    dualPortalY_ = st.dualPortalY;
+
+    activeMoves_ = st.activeMoves;
+    activeRotates_ = st.activeRotates;
+    pendingSpawns_ = st.pendingSpawns;
+    triggeredIds_ = st.triggeredIds;
+    dirtyLastPosIndices_.clear();
+
+    for (const auto& d : st.dynamicObjects) {
+        auto& o = objects_[d.index];
+        o.position = d.position;
+        o.lastPosition = d.lastPosition;
+        o.rotationDeg = d.rotationDeg;
+        o.useOrientedBox = d.useOrientedBox;
+    }
+
+    for (auto& o : objects_) {
+        o.isBroken = false;
+        o.isToggledOff = false;
+    }
+    for (size_t idx : st.brokenIndices) {
+        objects_[idx].isBroken = true;
+    }
+    for (size_t idx : st.toggledOffIndices) {
+        objects_[idx].isToggledOff = true;
     }
 }
 

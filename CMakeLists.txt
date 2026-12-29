@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
@@ -15,6 +19,7 @@ add_library(gd_sim STATIC
     src/object_table.cpp
     src/level_loader.cpp
     src/replay.cpp
+    src/click_windows.cpp
 )
 
 target_include_directories(gd_sim PUBLIC
@@ -31,6 +36,10 @@ target_link_libraries(gd_sim_demo PRIVATE gd_sim)
 add_executable(gd_replay src/replay_tool.cpp)
 target_link_libraries(gd_replay PRIVATE gd_sim)
 target_compile_options(gd_replay PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(gd_click_windows src/click_windows_tool.cpp)
+target_link_libraries(gd_click_windows PRIVATE gd_sim)
+target_compile_options(gd_click_windows PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(gd_visualizer src/visualizer.cpp)
 target_link_libraries(gd_visualizer PRIVATE gd_sim PkgConfig::SDL2)
@@ -72,3 +81,7 @@ add_test(NAME replay_validation COMMAND test_replay)
 add_executable(test_triggers_22 tests/test_triggers_22.cpp)
 target_link_libraries(test_triggers_22 PRIVATE gd_sim)
 add_test(NAME triggers_22_and_object_table COMMAND test_triggers_22)
+
+add_executable(test_click_windows tests/test_click_windows.cpp)
+target_link_libraries(test_click_windows PRIVATE gd_sim)
+add_test(NAME click_windows_analyzer COMMAND test_click_windows)

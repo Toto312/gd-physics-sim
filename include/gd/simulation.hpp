@@ -78,6 +78,48 @@ struct PendingSpawnAction {
     double remainingDelay = 0.0;
 };
 
+// Lightweight zero-copy checkpoint for fast save/restore (used by Click Windows & bots)
+struct DynamicObjectState {
+    size_t index = 0;
+    Vec2 position{};
+    Vec2 lastPosition{};
+    float rotationDeg = 0.0f;
+    bool useOrientedBox = false;
+};
+
+struct SimulationState {
+    Player player1;
+    Player player2;
+    int p1CurrentSlopeIdx = -1;
+    int p1DashRingIdx = -1;
+    std::vector<int> p1TouchingRingIndices;
+    int p2CurrentSlopeIdx = -1;
+    int p2DashRingIdx = -1;
+    std::vector<int> p2TouchingRingIndices;
+
+    bool isDualMode = false;
+    bool playerDied = false;
+    size_t nextInputIdx = 0;
+    int tickIndex = 0;
+    double totalTime = 0.0;
+    double extraDelta = 0.0;
+    float timeWarp = 1.0f;
+    bool flyGroundActive = false;
+    bool isFreeMode = false;
+    float minPortalY = kGroundTopY;
+    float maxPortalY = kGroundTopY + 300.0f;
+    float dualPortalY = kGroundTopY + 135.0f;
+
+    std::vector<ActiveMoveAction> activeMoves;
+    std::vector<ActiveRotateAction> activeRotates;
+    std::vector<PendingSpawnAction> pendingSpawns;
+    std::unordered_set<int> triggeredIds;
+
+    std::vector<DynamicObjectState> dynamicObjects;
+    std::vector<size_t> brokenIndices;
+    std::vector<size_t> toggledOffIndices;
+};
+
 class Simulation {
 public:
     explicit Simulation(Level level = {});
@@ -94,6 +136,10 @@ public:
 
     // Runs N fixed 240 Hz ticks, optionally recording snapshots.
     void runTicks(int count, std::vector<TickSnapshot>* trace = nullptr);
+
+    // Fast checkpoint capture/restore (reuses static spatialGrid_ without copying static objects)
+    SimulationState captureState() const;
+    void restoreState(const SimulationState& state);
 
     const Player& player() const { return player_; }
     Player& player() { return player_; }
@@ -152,6 +198,7 @@ private:
     std::unordered_map<int, std::vector<size_t>> groupObjects_;    // O(|G|) lookup per group ID
     std::vector<size_t> dynamicIndices_;                           // Objects moved or rotated by triggers
     std::vector<size_t> xLineTriggerIndices_;                      // Non-touch, non-spawn triggers
+    std::vector<size_t> dirtyLastPosIndices_;                      // Objects whose lastPosition needs sync next tick
     std::vector<uint32_t> queryStamps_;                            // Zero-alloc dedup per tick
     uint32_t currentQueryStamp_ = 0;
     std::vector<size_t> nearbyScratch_;                            // Reused per-tick candidate buffer
