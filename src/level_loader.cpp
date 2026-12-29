@@ -290,35 +290,24 @@ ObjectSpec lookupObjectSpec(int gdId) {
 }
 
 SlopeDirection computeSlopeDirection(float rotationDeg, bool flipX, bool flipY) {
-    // Base GD slope (rot=0, flipX=false, flipY=false) is FloorUphill ('/', solid bottom-right).
-    int rotSteps = ((static_cast<int>(std::round(rotationDeg / 90.0f)) % 4) + 4) % 4;
-    // Clockwise 90-deg rotations in GD:
-    // 0: FloorUphill (0) -> 90: FloorDownhill (2) -> 180: CeilingUphill (3) -> 270: CeilingDownhill (1)
-    static constexpr SlopeDirection kRotCycle[4] = {
-        SlopeDirection::FloorUphill,
-        SlopeDirection::FloorDownhill,
-        SlopeDirection::CeilingUphill,
-        SlopeDirection::CeilingDownhill,
-    };
-    SlopeDirection d = kRotCycle[rotSteps];
+    // In Cocos2d-x / Geometry Dash, local scale flips (flipX, flipY) are applied BEFORE rotation.
+    // Base GD slope (rot=0, flipX=0, flipY=0) has its right-angle corner at (+1, -1) = FloorUphill ('/').
+    int cx = flipX ? -1 : 1;
+    int cy = flipY ? 1 : -1;
 
-    if (flipX) {
-        switch (d) {
-            case SlopeDirection::FloorUphill:     d = SlopeDirection::FloorDownhill; break;
-            case SlopeDirection::FloorDownhill:   d = SlopeDirection::FloorUphill; break;
-            case SlopeDirection::CeilingUphill:   d = SlopeDirection::CeilingDownhill; break;
-            case SlopeDirection::CeilingDownhill: d = SlopeDirection::CeilingUphill; break;
-        }
+    // Clockwise 90-deg rotation in GD: (x, y) -> (y, -x)
+    int rotSteps = ((static_cast<int>(std::round(rotationDeg / 90.0f)) % 4) + 4) % 4;
+    for (int i = 0; i < rotSteps; ++i) {
+        int nx = cy;
+        int ny = -cx;
+        cx = nx;
+        cy = ny;
     }
-    if (flipY) {
-        switch (d) {
-            case SlopeDirection::FloorUphill:     d = SlopeDirection::CeilingDownhill; break;
-            case SlopeDirection::CeilingDownhill: d = SlopeDirection::FloorUphill; break;
-            case SlopeDirection::FloorDownhill:   d = SlopeDirection::CeilingUphill; break;
-            case SlopeDirection::CeilingUphill:   d = SlopeDirection::FloorDownhill; break;
-        }
-    }
-    return d;
+
+    if (cx > 0 && cy < 0) return SlopeDirection::FloorUphill;     // bottom-right solid '/'
+    if (cx < 0 && cy < 0) return SlopeDirection::FloorDownhill;   // bottom-left solid '\'
+    if (cx > 0 && cy > 0) return SlopeDirection::CeilingDownhill; // top-right solid '\'
+    return SlopeDirection::CeilingUphill;                         // top-left solid '/'
 }
 
 GameMode parseStartMode(int kA2) {
@@ -456,9 +445,9 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         bool isNonOrthogonalRot = (rem90 > 0.01f && rem90 < 89.99f);
                         bool useOBB = (!spec.isSlope && spec.objectRadius <= 0.0f && isNonOrthogonalRot);
 
-                        // Swap width/height only on exact 90°/270° rotated non-slope, non-OBB objects
+                        // Swap width/height on exact 90°/270° orthogonal rotations (including rotated slopes like 60x30 -> 30x60)
                         int rotSteps = ((static_cast<int>(std::round(rot / 90.0f)) % 4) + 4) % 4;
-                        if (!spec.isSlope && !useOBB && (rotSteps == 1 || rotSteps == 3)) {
+                        if (!useOBB && (rotSteps == 1 || rotSteps == 3)) {
                             std::swap(w, h);
                         }
 

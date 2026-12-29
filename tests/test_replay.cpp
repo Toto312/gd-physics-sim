@@ -253,6 +253,54 @@ void testRealStereoMadnessGdr2Replay() {
               << ", x=" << sim.player().position.x << ", y=" << sim.player().position.y << ")\n";
 }
 
+void testRotatedWideSlopeTransformAndUnnamed7Gdr2() {
+    // Regression test for Cocos2d-x flip-before-rotation order & 90/270-deg dimension swap on wide slopes (ID 1744)
+    {
+        // rot=-90 + flipY=1 -> CeilingUphill (30x60)
+        // rot=-270 + flipY=1 -> FloorUphill (30x60)
+        // rot=-90 + flipY=0 -> CeilingDownhill (30x60)
+        // rot=-270 + flipY=0 -> FloorDownhill (30x60)
+        std::string lvlStr =
+            "kA2,0;"
+            "1,1744,2,100,3,90,5,1,6,-90;"
+            "1,1744,2,200,3,30,5,1,6,-270;"
+            "1,1744,2,300,3,150,6,-90;"
+            "1,1744,2,400,3,90,6,-270;";
+        auto loaded = gd::loadLevelFromString(lvlStr, "wide_slope_rot");
+        CHECK(loaded.level.objects.size() == 4, "Expected 4 wide slopes");
+        for (const auto& o : loaded.level.objects) {
+            CHECK(std::abs(o.width - 30.0f) < 0.01f && std::abs(o.height - 60.0f) < 0.01f,
+                  "90/270-deg rotated wide slope 1744 must swap 60x30 -> 30x60");
+        }
+        CHECK(loaded.level.objects[0].slopeDir == gd::SlopeDirection::CeilingUphill,   "flipY=1, rot=-90 -> CeilingUphill");
+        CHECK(loaded.level.objects[1].slopeDir == gd::SlopeDirection::FloorUphill,     "flipY=1, rot=-270 -> FloorUphill");
+        CHECK(loaded.level.objects[2].slopeDir == gd::SlopeDirection::CeilingDownhill, "flipY=0, rot=-90 -> CeilingDownhill");
+        CHECK(loaded.level.objects[3].slopeDir == gd::SlopeDirection::FloorDownhill,   "flipY=0, rot=-270 -> FloorDownhill");
+    }
+
+    const std::string datPath =
+        "/home/toto/.local/share/Steam/steamapps/compatdata/322170/pfx/drive_c/users/steamuser/AppData/Local/GeometryDash/CCLocalLevels.dat";
+    const std::string gdrPath =
+        "/home/toto/.local/share/Steam/steamapps/compatdata/322170/pfx/drive_c/users/steamuser/AppData/Local/GeometryDash/geode/mods/toto.click-windows/macros/Unnamed_7.gdr2";
+    if (!std::filesystem::exists(datPath) || !std::filesystem::exists(gdrPath)) {
+        std::cout << "[PASS] testRotatedWideSlopeTransformAndUnnamed7Gdr2 (local Unnamed 7 skipped)\n";
+        return;
+    }
+
+    auto loaded = gd::loadLocalLevelByName(datPath, "Unnamed 7");
+    auto replay = gd::loadReplayFromFile(gdrPath);
+
+    gd::Simulation sim(loaded.level);
+    sim.setInputs(replay.shiftedInputs(-1));
+    sim.runTicks(2850);
+
+    CHECK(!sim.isDead(), "Real Unnamed_7.gdr2 replay (offset -1) must complete Unnamed 7 without dying");
+    CHECK(sim.player().position.x > 3600.0f, "Unnamed 7 must reach 100% past x=3600");
+
+    std::cout << "[PASS] testRotatedWideSlopeTransformAndUnnamed7Gdr2 (Unnamed 7 100%! x="
+              << sim.player().position.x << ", y=" << sim.player().position.y << ")\n";
+}
+
 } // namespace
 
 int main() {
@@ -260,6 +308,7 @@ int main() {
     testGdr1JsonMsgPackAndTextMacros();
     testTickByTickValidatorAndAutoAlign();
     testRealStereoMadnessGdr2Replay();
+    testRotatedWideSlopeTransformAndUnnamed7Gdr2();
 
     if (gFailures > 0) {
         std::cerr << gFailures << " test(s) failed.\n";
