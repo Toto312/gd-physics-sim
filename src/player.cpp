@@ -1,0 +1,1703 @@
+#include "gd/player.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace gd {
+
+namespace {
+constexpr float kRadToDeg = 57.29578f;
+constexpr float kDegToRad = 0.017453292f;
+} // namespace
+
+Player::Player() {
+    updateTimeMod(0.9f);
+    position = {0.0f, kGroundTopY + baseSize * 0.5f * vehicleSize};
+    lastPosition = position;
+}
+
+void Player::updateTimeMod(float speed) {
+    // Exact speed table from PlayerObject::updateTimeMod (0x1404ff370)
+    playerSpeed = speed;
+    if (speed == 0.9f) {
+        yStart = 11.180031776428223;
+        gravity = 0.9581990242004395;
+        speedMultiplier = 5.7700018882751465;
+    } else if (speed == 0.7f) {
+        yStart = 10.620032;
+        gravity = 0.940199;
+        speedMultiplier = 5.980002;
+    } else if (speed == 1.1f) {
+        yStart = 11.420032;
+        gravity = 0.957199;
+        speedMultiplier = 5.870002;
+    } else if (speed == 1.3f || speed == 1.6f) {
+        yStart = 11.230032;
+        gravity = 0.961199;
+        speedMultiplier = 6.000002;
+    } else {
+        speedMultiplier = 5.7700018882751465;
+    }
+}
+
+void Player::flipGravity(bool flip) {
+    // Exact physics behavior of PlayerObject::flipGravity (0x1404f8440)
+    if (isUpsideDown == flip) {
+        return;
+    }
+    isUpsideDown = flip;
+    lastFlipTime = totalTime;
+    if (wasOnSlope || isOnSlope) {
+        slopeIsDownhill = !slopeIsDownhill;
+    }
+    prevCollisionBottom = -1;
+    prevCollisionTop = -1;
+    lastCollisionBottom = -1;
+    lastCollisionTop = -1;
+    yVelocity = yVelocity * 0.5;
+    isOnGround = false;
+}
+
+void Player::togglePlayerScale(bool mini) {
+    // Exact physics behavior of PlayerObject::togglePlayerScale (0x1404fecb0)
+    if (vehicleSize == 1.0f && !mini) {
+        return;
+    }
+    if (mini) {
+        if (vehicleSize != 1.0f) {
+            return;
+        }
+        vehicleSize = 0.6f;
+    } else {
+        if (isPlatformer) {
+            stateScale = 2;
+        }
+        vehicleSize = 1.0f;
+    }
+}
+
+void Player::setGameMode(GameMode newMode) {
+    if (mode == newMode) {
+        return;
+    }
+
+    // Restore standard 30x30 dimensions when leaving Wave or Spider
+    if (mode == GameMode::Wave || mode == GameMode::Spider) {
+        baseSize = kPlayerBaseSize;
+        hitboxSize = kPlayerBaseSize;
+    }
+
+    mode = newMode;
+    gameModeChangedTime = totalTime;
+
+    switch (newMode) {
+        case GameMode::Ship:
+        case GameMode::Ufo:
+        case GameMode::Swing:
+            // toggleFlyMode / toggleBirdMode / toggleSwingMode (0x1404f8790/ad0/dd0)
+            yVelocity *= 0.5;
+            isOnGround = false;
+            isRising = false;
+            break;
+        case GameMode::Wave:
+            // toggleDartMode (0x1404f9230): m_unkAngle1=20, m_width=10, m_height=10
+            baseSize = 20.0f;
+            hitboxSize = 10.0f;
+            yVelocity *= 0.5;
+            isOnGround = false;
+            touchingGround = false;
+            isRising = false;
+            break;
+        case GameMode::Spider:
+            // toggleSpiderMode (0x1404f9d80): m_unkAngle1=27, m_width=27, m_height=27
+            baseSize = 27.0f;
+            hitboxSize = 27.0f;
+            accelerationOrSpeed = 1.5;
+            break;
+        case GameMode::Cube:
+        case GameMode::Ball:
+        case GameMode::Robot:
+            break;
+    }
+}
+
+void Player::setYVelocity(double velocity) {
+    // Exact implementation of PlayerObject::setYVelocity (0x1404e6f50)
+    double trunc = static_cast<double>(static_cast<int>(velocity));
+    if (velocity == trunc) {
+        yVelocity = velocity;
+        return;
+    }
+    double frac = std::round((velocity - trunc) * 1000.0);
+    yVelocity = frac / 1000.0 + trunc;
+}
+
+bool Player::isFallingBugged() const {
+    // Exact implementation of PlayerObject::playerIsFallingBugged (0x1404f86d0)
+    if (isPlatformer || isSwing() || fixGravityBug) {
+        float thresh = static_cast<float>(gravity + gravity);
+        if (!isUpsideDown) {
+            return yVelocity < static_cast<double>(thresh);
+        }
+        return static_cast<double>(-thresh) < yVelocity;
+    }
+    double g = isInDual ? -gravity : gravity;
+    if (!isUpsideDown) {
+        float gf = static_cast<float>(g);
+        return yVelocity < static_cast<double>(gf + gf);
+    }
+    return (gravity + gravity) < yVelocity;
+}
+
+void Player::copyAttributesFrom(const Player& other) {
+    // Mirrors PlayerObject::copyAttributes called in GJBaseGameLayer::toggleDualMode (0x14031de10)
+    position = other.position;
+    lastPosition = other.lastPosition;
+    yVelocity = other.yVelocity;
+    isPlatformer = other.isPlatformer;
+    platformerXVelocity = other.platformerXVelocity;
+    holdingLeft = other.holdingLeft;
+    holdingRight = other.holdingRight;
+    leftPressedFirst = other.leftPressedFirst;
+    playerSpeed = other.playerSpeed;
+    speedMultiplier = other.speedMultiplier;
+    yStart = other.yStart;
+    gravity = other.gravity;
+    gravityMod = other.gravityMod;
+    mode = other.mode;
+    baseSize = other.baseSize;
+    hitboxSize = other.hitboxSize;
+    vehicleSize = other.vehicleSize;
+    isUpsideDown = other.isUpsideDown;
+    isGoingLeft = other.isGoingLeft;
+    jumpBuffered = other.jumpBuffered;
+    wasJumpBuffered = other.wasJumpBuffered;
+    stateJumpBuffered = other.stateJumpBuffered;
+    stateRingJump = other.stateRingJump;
+    statePreJump = other.statePreJump;
+    isOnGround = other.isOnGround;
+    touchingGround = other.touchingGround;
+    isRising = other.isRising;
+    isAccelerating = other.isAccelerating;
+    isDashing = other.isDashing;
+    dashRing = other.dashRing;
+    dashStartTime = other.dashStartTime;
+    dashAngle = other.dashAngle;
+    dashX = other.dashX;
+    dashY = other.dashY;
+    totalTime = other.totalTime;
+}
+
+void Player::releaseAllButtons() {
+    releaseButton(PlayerButton::Jump);
+    releaseButton(PlayerButton::Left);
+    releaseButton(PlayerButton::Right);
+    touchingRings.clear();
+    touchedRingsThisTick.clear();
+    usedRings.clear();
+}
+
+void Player::switchedDirTo(PlayerButton button) {
+    // Exact implementation of PlayerObject::switchedDirTo (0x1404f60e0)
+    if (button == PlayerButton::Right) {
+        holdingRight = true;
+        leftPressedFirst = false;
+        if (isSliding && lastSlideLeft) {
+            isSliding = false;
+            slopeSpeedBonus = 0.0;
+        }
+        if (platformerXVelocity < 0.0) {
+            isMoving = false;
+        }
+    } else if (button == PlayerButton::Left) {
+        holdingLeft = true;
+        leftPressedFirst = true;
+        if (isSliding && !lastSlideLeft) {
+            isSliding = false;
+            slopeSpeedBonus = 0.0;
+        }
+        if (platformerXVelocity > 0.0) {
+            isMoving = false;
+        }
+    }
+}
+
+void Player::pushButton(PlayerButton button) {
+    // Exact implementation of PlayerObject::pushButton (0x1404f6200)
+    if (isLocked) {
+        return;
+    }
+    if (button == PlayerButton::Jump) {
+        jumpBuffered = true;
+        stateRingJump = true;
+        ringJumpedSincePress = false;
+        usedRings.clear();
+        stateJumpBuffered = jumpBuffered;
+        statePreJump = stateRingJump;
+        touchedRing = false;
+
+        if (touchingRings.empty()) {
+            if (isBall()) {
+                if (isOnGround) {
+                    updateJump(0.0f);
+                }
+            } else if (!isShip() && !isUfo() && !isWave() && !isSwing()) {
+                if (jumpBuffered && isOnGround) {
+                    updateJump(0.0f);
+                }
+            }
+        } else {
+            // Activate orbs currently overlapping player (claimTouch first)
+            auto ringsCopy = touchingRings;
+            for (const GameObject* orb : ringsCopy) {
+                if (orb->claimTouch) {
+                    ringJump(*orb);
+                    jumpBuffered = false;
+                    return;
+                }
+            }
+            for (const GameObject* orb : ringsCopy) {
+                ringJump(*orb);
+            }
+        }
+    } else if (button == PlayerButton::Left || button == PlayerButton::Right) {
+        switchedDirTo(button);
+    }
+}
+
+void Player::releaseButton(PlayerButton button) {
+    // Exact implementation of PlayerObject::releaseButton (0x1404f64c0)
+    if (button == PlayerButton::Jump) {
+        jumpBuffered = false;
+        stateRingJump = false;
+        touchedPad = true;
+        if (isDashing) {
+            stopDashing();
+            return;
+        }
+    } else if (button == PlayerButton::Left) {
+        holdingLeft = false;
+        if (platformerXVelocity < 0.0) {
+            isMoving = false;
+        }
+    } else if (button == PlayerButton::Right) {
+        holdingRight = false;
+        if (platformerXVelocity > 0.0) {
+            isMoving = false;
+        }
+    }
+}
+
+void Player::resetTouchedRings() {
+    // Remove rings no longer overlapped on the previous tick
+    touchingRings.erase(
+        std::remove_if(touchingRings.begin(), touchingRings.end(), [&](const GameObject* orb) {
+            return touchedRingsThisTick.find(orb->id) == touchedRingsThisTick.end();
+        }),
+        touchingRings.end()
+    );
+    touchedRingsThisTick.clear();
+}
+
+void Player::propellPlayer(float bumpMod) {
+    // Exact implementation of PlayerObject::propellPlayer (0x1404fdc90)
+    isRising = true;
+    touchingGround = false;
+    isOnGround = false;
+    isOnSlope = false;
+    wasOnSlope = false;
+
+    float sizeMult = (vehicleSize != 1.0f) ? 0.8f : 1.0f;
+    int dir = isUpsideDown ? -1 : 1;
+    setYVelocity(static_cast<double>(static_cast<float>(dir) * bumpMod * 16.0f * sizeMult));
+
+    if (isBall() || isSpider() || isSwing()) {
+        yVelocity = yVelocity * 0.6000000238418579;
+    }
+}
+
+void Player::bumpPlayer(float bumpMod, ObjectType padType, const GameObject* obj) {
+    // Exact implementation of PlayerObject::bumpPlayer (0x1404fdae0)
+    touchedPad = true;
+    if (padType == ObjectType::SpiderPad) {
+        if (obj != nullptr && obj->facingDown != isUpsideDown) {
+            flipGravity(!isUpsideDown);
+        }
+        pendingSpiderTeleport = true;
+        return;
+    }
+    propellPlayer(bumpMod);
+    isAccelerating = (padType == ObjectType::RedJumpPad);
+}
+
+void Player::boostPlayer(float velocity) {
+    // Exact implementation of PlayerObject::boostPlayer (0x1404fe2f0)
+    isRising = true;
+    touchingGround = false;
+    isOnGround = false;
+    isAccelerating = true;
+    setYVelocity(static_cast<double>(velocity));
+}
+
+void Player::ringJump(const GameObject& orb) {
+    // Exact implementation of PlayerObject::ringJump (0x1404f6f50)
+    if (isDead) {
+        return;
+    }
+    if (usedRings.count(orb.id) != 0) {
+        return;
+    }
+    if (!statePreJump || isDashing || !stateJumpBuffered || touchedRing) {
+        return;
+    }
+
+    usedRings.insert(orb.id);
+    touchedRing = true;
+    ringJumpedSincePress = true;
+    if (!orb.multiActivate) {
+        activatedObjects.insert(orb.id);
+    }
+    touchingRings.erase(
+        std::remove(touchingRings.begin(), touchingRings.end(), &orb),
+        touchingRings.end()
+    );
+
+    // Spider Orb (0x1404f7220)
+    if (orb.type == ObjectType::SpiderOrb) {
+        if (orb.facingDown != isUpsideDown) {
+            flipGravity(!isUpsideDown);
+        }
+        pendingSpiderTeleport = true;
+        return;
+    }
+
+    // Dash Orbs (0x1404f73d0 / 0x1404f7ab0)
+    if (orb.type == ObjectType::DashRing) {
+        startDashing(orb);
+        return;
+    }
+    if (orb.type == ObjectType::GravityDashRing) {
+        flipGravity(!isUpsideDown);
+        startDashing(orb);
+        return;
+    }
+
+    stateRingJump = false;
+
+    // Black (Drop) Orb
+    if (orb.type == ObjectType::DropRing) {
+        int dir = isUpsideDown ? -1 : 1;
+        float vy = 0.0f;
+        if (isFlyingMode()) {
+            vy = static_cast<float>(dir) * -14.0f;
+            if (isUfo()) {
+                vy *= 0.8f;
+            }
+        } else {
+            vy = static_cast<float>(dir) * -15.0f;
+            if (isSpider()) {
+                vy *= 1.1f;
+            }
+        }
+        setYVelocity(static_cast<double>(vy));
+        isAccelerating = true;
+        if (isBall() || isSwing()) {
+            jumpBuffered = false;
+        }
+        return;
+    }
+
+    isRising = true;
+    touchingGround = false;
+    isOnGround = false;
+
+    float sizeMult = (vehicleSize != 1.0f) ? 0.8f : 1.0f;
+    float vel = static_cast<float>(yStart);
+
+    switch (orb.type) {
+        case ObjectType::GravityRing:
+            vel *= 0.8f;
+            break;
+        case ObjectType::GreenRing:
+            if (isShip()) {
+                vel *= 0.7f;
+            }
+            break;
+        case ObjectType::PinkJumpRing:
+            if (isShip())      vel *= 0.37f;
+            else if (isUfo())  vel *= 0.42f;
+            else if (isBall()) vel *= 0.77f;
+            else               vel *= 0.72f;
+            break;
+        case ObjectType::RedJumpRing:
+            if (isShip()) {
+                if (vehicleSize != 1.0f) vel *= 1.4f;
+            } else if (isUfo()) {
+                vel *= (vehicleSize == 1.0f) ? 1.02f : 1.36f;
+            } else if (isBall() || isSpider()) {
+                vel *= 1.34f;
+            } else if (isRobot()) {
+                vel *= 1.28f;
+            } else {
+                vel *= 1.38f;
+            }
+            break;
+        case ObjectType::YellowJumpRing:
+        default:
+            if (isRobot()) {
+                vel *= 0.9f;
+            }
+            break;
+    }
+
+    // Green orb flips gravity BEFORE setting yVelocity
+    if (orb.type == ObjectType::GreenRing) {
+        flipGravity(!isUpsideDown);
+    }
+
+    int dir = isUpsideDown ? -1 : 1;
+    setYVelocity(static_cast<double>(static_cast<float>(dir) * vel * sizeMult));
+
+    if (isBall() || isSpider()) {
+        yVelocity = yVelocity * 0.699999988079071;
+        jumpBuffered = false;
+    } else if (isSwing()) {
+        yVelocity = yVelocity * 0.6000000238418579;
+        jumpBuffered = false;
+    }
+
+    // Blue (Gravity) orb flips gravity AFTER setting yVelocity (which halves yVelocity)
+    if (orb.type == ObjectType::GravityRing) {
+        flipGravity(!isUpsideDown);
+    }
+
+    if (orb.type == ObjectType::RedJumpRing) {
+        isAccelerating = true;
+    }
+}
+
+void Player::update(float physDt) {
+    // Exact implementation of PlayerObject::update (0x1404e6fc0)
+    float scaledDt = physDt * 0.9f;
+
+    yVelocity = std::clamp(yVelocity, -1000.0, 1000.0);
+    if (isPlatformer) {
+        platformerXVelocity = std::clamp(platformerXVelocity, -1000.0, 1000.0);
+    }
+
+    if (isDead) {
+        return;
+    }
+
+    lastPosition = position;
+
+    if (!isLocked) {
+        updateJump(scaledDt);
+
+        if (isDashing) {
+            yVelocity = 0.0;
+        }
+
+        double dy = static_cast<double>(scaledDt) * yVelocity;
+        if (isPlatformer) {
+            updateMove(scaledDt);
+        }
+
+        double baseXVel = isPlatformer
+            ? platformerXVelocity
+            : (static_cast<double>(playerSpeed) * speedMultiplier);
+        double dx = baseXVel * static_cast<double>(physDt);
+
+        if (isDashing) {
+            if (!isPlatformer) {
+                dy = dashY * dx;
+            } else {
+                dx = dashX * static_cast<double>(scaledDt);
+                dy = dashY * static_cast<double>(scaledDt);
+                platformerXVelocity = dashX;
+                yVelocity = dashY;
+            }
+        } else if (isWave()) {
+            int gDir = isUpsideDown ? -1 : 1;
+            int holdDir = jumpBuffered ? 1 : -1;
+            dy = std::abs(dx) * static_cast<double>(gDir) * static_cast<double>(holdDir);
+            if (vehicleSize != 1.0f) {
+                dy = dy + dy;
+            }
+        }
+
+        if (isGoingLeft && !isPlatformer) {
+            dx = -dx;
+        }
+
+        position.x += static_cast<float>(dx);
+        position.y += static_cast<float>(dy);
+    }
+
+    // Platformer dash max-duration timeout (0x1404e8290)
+    if (isPlatformer && isDashing && dashRing != nullptr &&
+        dashRing->dashMaxDuration > 0.0f &&
+        (totalTime - dashStartTime) > static_cast<double>(dashRing->dashMaxDuration)) {
+        stopDashing();
+        jumpBuffered = false;
+    }
+
+    // End-of-update state sync & countdowns (0x1404e8120)
+    stateJumpBuffered = jumpBuffered;
+    statePreJump = stateRingJump;
+    touchedRing = false;
+    --stateNoAutoJump;
+    --stateDartSlide;
+    --stateFlipGravity;
+    --stateHitHead;
+    --stateScale;
+}
+
+void Player::updateJump(float scaledDt) {
+    // Exact implementation of PlayerObject::updateJump (0x1404e9b80)
+    bool holdLeft = holdingLeft;
+    bool holdRight = holdingRight;
+    if (holdLeft && holdRight) {
+        if (leftPressedFirst) holdRight = false;
+        else                  holdLeft = false;
+    }
+
+    if (isPlatformer && isOnSlope) {
+        float deg = std::abs(slopeAngleRadians * kRadToDeg);
+        if (deg >= 80.0f || (deg >= 40.0f && currentSlope && currentSlope->isIceBlock)) {
+            isOnGround = false;
+        }
+    }
+
+    float baseGrav = static_cast<float>(gravity);
+    bool wantJump = jumpBuffered;
+    if (isRobot()) {
+        wantJump = stateRingJump && jumpBuffered;
+    }
+
+    if (isBall() || isShip() || isUfo() || isWave() || isSwing() || isSpider()) {
+        baseGrav = 0.958199f;
+    }
+
+    float effectiveGrav = (gravityMod != 1.0f) ? (baseGrav * gravityMod) : baseGrav;
+    float sizeMult = (vehicleSize != 1.0f) ? 0.8f : 1.0f;
+
+    // ---------------------------------------------------------
+    // Flying modes: Ship, UFO, Wave, Swing
+    // ---------------------------------------------------------
+    if (isFlyingMode()) {
+        if (vehicleSize != 1.0f) {
+            sizeMult = 0.85f;
+        }
+
+        if (!isUpsideDown) {
+            if ((0.0 <= yVelocity && yVelocity < static_cast<double>(8.0f / sizeMult)) ||
+                (yVelocity <= 0.0 && static_cast<double>(-6.4f / sizeMult) < yVelocity)) {
+                isAccelerating = false;
+            }
+        } else {
+            if ((yVelocity <= 0.0 && static_cast<double>(-(8.0f / sizeMult)) < yVelocity) ||
+                (0.0 <= yVelocity && yVelocity < static_cast<double>(-(-6.4f / sizeMult)))) {
+                isAccelerating = false;
+            }
+        }
+
+        float fallClampScale = 0.8f;
+
+        if (isShip()) {
+            float accelSign = 0.8f;
+            if (jumpBuffered) {
+                if (!isAccelerating) {
+                    accelSign = -1.0f;
+                } else {
+                    bool movingAgainst = (!isUpsideDown) ? (yVelocity < 0.0) : (yVelocity > 0.0);
+                    if (movingAgainst) accelSign = -1.0f;
+                }
+            } else {
+                if (isAccelerating) {
+                    bool movingAgainst = (!isUpsideDown) ? (yVelocity < 0.0) : (yVelocity > 0.0);
+                    if (movingAgainst) accelSign = -1.0f;
+                }
+                if (!isFallingBugged()) {
+                    accelSign = 1.2f;
+                }
+            }
+            float shipGrav = isPlatformer ? (effectiveGrav * 0.8f) : effectiveGrav;
+            float gToUse = (accelSign >= 0.0f) ? shipGrav : baseGrav;
+            float mult = 0.4f;
+            if (jumpBuffered && isFallingBugged()) {
+                mult = 0.5f;
+            }
+            int dir = isUpsideDown ? -1 : 1;
+            setYVelocity(yVelocity - static_cast<double>((static_cast<float>(dir) * scaledDt * gToUse * accelSign * mult) / sizeMult));
+            if (jumpBuffered) {
+                touchingGround = false;
+            }
+        } else if (isUfo()) {
+            if (stateRingJump && jumpBuffered) {
+                stateRingJump = false;
+                float ufoJump = (vehicleSize != 1.0f) ? 8.0f : 7.0f;
+                int dir = isUpsideDown ? -1 : 1;
+                double targetVel = static_cast<double>(ufoJump * static_cast<float>(dir) * sizeMult);
+                bool canBoost = (!isUpsideDown) ? (yVelocity < targetVel) : (yVelocity > targetVel);
+                if (canBoost) {
+                    setYVelocity(targetVel);
+                    if ((wasOnSlope || isOnSlope) && slopeVelocity > 0.0f) {
+                        double base = yVelocity;
+                        setYVelocity(static_cast<double>(slopeVelocity * 0.5f) + base);
+                        double cap = static_cast<double>(static_cast<float>(base * 1.399999976158142));
+                        if (yVelocity > cap) {
+                            setYVelocity(cap);
+                        }
+                    }
+                }
+            }
+            float ufoGravScale = isFallingBugged() ? 0.8f : 1.2f;
+            int dir = isUpsideDown ? -1 : 1;
+            float dv = (static_cast<float>(dir) * scaledDt * effectiveGrav * ufoGravScale * 0.5f) / sizeMult;
+            setYVelocity(yVelocity - static_cast<double>(dv));
+            if (jumpBuffered) {
+                touchingGround = false;
+            }
+        } else if (isSwing()) {
+            if (stateRingJump && jumpBuffered) {
+                stateRingJump = false;
+                double prevVel = yVelocity;
+                flipGravity(!isUpsideDown);
+                setYVelocity(static_cast<double>(static_cast<float>(prevVel) * 0.8f));
+            }
+            sizeMult = 1.0f;
+            fallClampScale = 1.0f;
+            float swingScale = (vehicleSize != 1.0f) ? 0.6f : 0.4f;
+            int dir = isUpsideDown ? -1 : 1;
+            float dv = static_cast<float>(dir) * scaledDt * effectiveGrav * swingScale;
+            setYVelocity(yVelocity - static_cast<double>(dv));
+            if (jumpBuffered) {
+                touchingGround = false;
+            }
+        } else if (isWave()) {
+            int gDir = isUpsideDown ? -1 : 1;
+            int holdDir = jumpBuffered ? 1 : -1;
+            setYVelocity(static_cast<double>(playerSpeed) * speedMultiplier * static_cast<double>(gDir) * static_cast<double>(holdDir));
+        }
+
+        if (!isAccelerating && !isWave()) {
+            if (!isUpsideDown) {
+                double minV = static_cast<double>((fallClampScale * -8.0f) / sizeMult);
+                double maxV = static_cast<double>(8.0f / sizeMult);
+                setYVelocity(std::max(yVelocity, minV));
+                setYVelocity(std::min(yVelocity, maxV));
+            } else {
+                double minV = static_cast<double>(-8.0f / sizeMult);
+                double maxV = static_cast<double>((fallClampScale * 8.0f) / sizeMult);
+                setYVelocity(std::max(yVelocity, minV));
+                setYVelocity(std::min(yVelocity, maxV));
+            }
+        }
+        if (isFallingBugged()) {
+            isRising = false;
+        }
+        wasJumpBuffered = jumpBuffered;
+        return;
+    }
+
+    // ---------------------------------------------------------
+    // Grounded modes: Cube, Ball, Robot, Spider
+    // ---------------------------------------------------------
+    float modeGravMult = 1.0f;
+    if (isBall() || isSpider()) {
+        modeGravMult = 0.6f;
+    } else if (isRobot()) {
+        modeGravMult = 0.9f;
+    }
+
+    // Start jump if holding jump while grounded
+    if (wantJump && isOnGround && !isDashing) {
+        if (isSpider()) {
+            pendingSpiderTeleport = true;
+            wasJumpBuffered = jumpBuffered;
+            return;
+        }
+        isRising = true;
+        touchingGround = false;
+        isOnGround = false;
+        stateRingJump = false;
+        touchedPad = false;
+        accelerationOrSpeed = 0.0;
+
+        float jumpVel = static_cast<float>(yStart);
+        if (isRobot()) {
+            jumpVel *= 0.5f;
+        }
+
+        int dir = isUpsideDown ? -1 : 1;
+        setYVelocity(static_cast<double>(static_cast<float>(dir) * jumpVel * sizeMult));
+
+        // Exact uphill slope jump boost (0x1404e9fc0)
+        if (wasOnSlope || isOnSlope) {
+            if ((static_cast<float>(dir) * slopeVelocity > 0.0f) &&
+                (!isPlatformer || std::abs(platformerXVelocity) > 4.0)) {
+                double baseVel = yVelocity;
+                double dtSlope = totalTime - slopeStartTime;
+                double ramp = 1.0;
+                if (dtSlope < 0.10000000149011612) {
+                    ramp = std::max(0.4000000059604645, dtSlope * 10.0);
+                }
+                float sv = isBall() ? slopeVelocity : static_cast<float>(static_cast<double>(slopeVelocity) * ramp);
+                setYVelocity(static_cast<double>(sv * 0.25f) + baseVel);
+
+                double cap = static_cast<double>(static_cast<float>(baseVel * 1.399999976158142));
+                if (!isUpsideDown) {
+                    if (yVelocity > cap) setYVelocity(cap);
+                } else {
+                    if (yVelocity < cap) setYVelocity(cap);
+                }
+            }
+        }
+
+        if (isBall()) {
+            flipGravity(!isUpsideDown);
+            yVelocity = yVelocity * 0.6000000238418579;
+            jumpBuffered = false;
+        }
+
+        wasJumpBuffered = jumpBuffered;
+        return;
+    }
+
+    if (isRising) {
+        int dir = isUpsideDown ? -1 : 1;
+        if (isRobot() && jumpBuffered && !touchedPad && accelerationOrSpeed < 1.5) {
+            accelerationOrSpeed += static_cast<double>(scaledDt * 0.1f);
+            setYVelocity(yVelocity + static_cast<double>(static_cast<float>(dir) * scaledDt * effectiveGrav * modeGravMult));
+        }
+        setYVelocity(yVelocity - static_cast<double>(static_cast<float>(dir) * scaledDt * effectiveGrav * modeGravMult));
+
+        bool stoppedRising = isFallingBugged();
+        if (!stoppedRising && isPlatformer) {
+            stoppedRising = (!isUpsideDown) ? (yVelocity <= 0.0) : (yVelocity >= 0.0);
+        }
+        if (stoppedRising) {
+            isRising = false;
+            hasStartedFalling = true;
+            touchingGround = false;
+        }
+        wasJumpBuffered = jumpBuffered;
+        return;
+    }
+
+    // Falling / grounded gravity integration
+    if (isFallingBugged() &&
+        (!isPlatformer || !isRobot() || (totalTime - lastLandTime) >= 0.05000000447034836)) {
+        isOnGround = false;
+    }
+
+    int dir = isUpsideDown ? -1 : 1;
+    setYVelocity(yVelocity - static_cast<double>(static_cast<float>(dir) * scaledDt * effectiveGrav * modeGravMult));
+
+    double vel = yVelocity;
+    if (!isUpsideDown) {
+        if (vel <= -15.0) vel = -15.0;
+    } else {
+        if (vel >= 15.0) vel = 15.0;
+    }
+    setYVelocity(vel);
+
+    if (isFallingBugged()) {
+        bool pastGroundDetach = (!isUpsideDown) ? (yVelocity < -4.0) : (yVelocity > 4.0);
+        if (pastGroundDetach) {
+            touchingGround = false;
+        }
+    }
+
+    wasJumpBuffered = jumpBuffered;
+}
+
+void Player::updateMove(float scaledDt) {
+    // Exact implementation of platformer movement from PlayerObject::updateMove (0x1404e8310)
+    double maxSpeed = static_cast<double>(playerSpeed) * speedMultiplier;
+    if (isOnSlope && !slopeIsDownhill && !slopeResnapped) {
+        maxSpeed *= static_cast<double>(std::cos(slopeAngle));
+    }
+
+    bool shouldDecel = true;
+    double prevVx = platformerXVelocity;
+    float friction = isOnIce ? 0.2f : 1.0f;
+
+    bool holdLeft = holdingLeft;
+    bool holdRight = holdingRight;
+    bool anyDir = holdLeft || holdRight || forcedSlideLeft || forcedSlideRight;
+    if (holdLeft && holdRight) {
+        if (leftPressedFirst) holdRight = false;
+        else                  holdLeft = false;
+    }
+
+    if (!isOnIce && !touchingGround && (holdLeft != lastSlideLeft)) {
+        if (slopeJumpCount < 1) {
+            double dtReset = totalTime - slopeJumpResetTime;
+            if (dtReset < 0.5) {
+                friction = static_cast<float>((dtReset + dtReset) * 0.800000011920929 + 0.20000000298023224);
+            }
+        } else {
+            friction = 0.2f;
+        }
+    }
+
+    int moveDir = holdLeft ? -1 : 1;
+    double accel = static_cast<double>(scaledDt) * 0.5 * static_cast<double>(friction);
+
+    bool slidingDownSlope =
+        ((forcedSlideLeft && holdLeft) || (forcedSlideRight && holdRight)) &&
+        std::abs(prevVx) >= maxSpeed * 0.949999988079071 &&
+        isOnSlope && !slopeResnapped;
+
+    if (isSliding || slidingDownSlope) {
+        double bonusScale = 1.0;
+        if (yVelocityBeforeSlope < 0.0) {
+            bonusScale = 1.0 - (yVelocityBeforeSlope / 15.0) * 0.30000001192092896;
+        }
+        if (slidingDownSlope) {
+            slopeSpeedBonus += static_cast<double>(scaledDt * 0.25f) * bonusScale;
+        }
+        maxSpeed += slopeSpeedBonus;
+        isSliding = true;
+    }
+
+    if ((holdLeft && platformerXVelocity > 0.0) || (holdRight && platformerXVelocity < 0.0)) {
+        accel *= 1.5;
+    }
+
+    double decelRate = 0.05000000074505806;
+    if (!holdLeft && !holdRight) {
+        decelRate = 0.20000000298023224;
+        if (!isOnIce) {
+            float rampVal = std::min(1.0f, decelerationRamp + 0.2f);
+            float rampRate = 0.2f;
+            if (!touchingGround) {
+                if (isShip() || isBall() || isUfo())       rampRate = 0.02f;
+                else if (isRobot() || isSpider())          rampRate = 0.1f;
+                else                                       rampRate = 0.05f;
+            }
+            decelerationRamp += scaledDt * rampRate;
+            decelRate = static_cast<double>(rampVal);
+        }
+    } else {
+        decelerationRamp = 0.0f;
+        shouldDecel = false;
+        if ((holdLeft && platformerXVelocity > -maxSpeed) ||
+            (holdRight && platformerXVelocity < maxSpeed)) {
+            platformerXVelocity += static_cast<double>(moveDir) * accel;
+        }
+        decelRate = 0.05000000074505806;
+    }
+
+    if (std::abs(platformerXVelocity) < 0.5) {
+        affectedByForces = false;
+    }
+    if (affectedByForces || isMoving) {
+        shouldDecel = true;
+    }
+    if ((hasPlatformMomentum || affectedByForces || isMoving) && !isOnIce) {
+        decelRate = anyDir ? 0.05000000074505806 : 0.20000000298023224;
+    } else if (forcedSlopeSlide && !isOnIce) {
+        decelRate = 0.10000000149011612;
+    }
+
+    // Apply deceleration / drag or speed clamp
+    if (shouldDecel || std::abs(platformerXVelocity) > maxSpeed) {
+        float iceMult = (isOnIce || isMoving) ? 0.15f : 1.0f;
+        double vx = platformerXVelocity;
+        vx -= vx * decelRate * static_cast<double>(scaledDt) * static_cast<double>(iceMult);
+        platformerXVelocity = vx;
+
+        bool crossedZero = (prevVx > 0.0 && vx < 0.0) || (prevVx < 0.0 && vx > 0.0);
+        if (std::abs(vx) < 0.009999999776482582 || crossedZero) {
+            platformerXVelocity = 0.0;
+            isMoving = false;
+            forcedSlopeSlide = false;
+            affectedByForces = false;
+            hasPlatformMomentum = false;
+        }
+    } else {
+        double vx = platformerXVelocity;
+        bool crossedZero = (prevVx > 0.0 && vx < 0.0) || (prevVx < 0.0 && vx > 0.0);
+        if (std::abs(vx) < 0.009999999776482582 || crossedZero) {
+            isMoving = false;
+            forcedSlopeSlide = false;
+            affectedByForces = false;
+            hasPlatformMomentum = false;
+        }
+    }
+
+    if (holdLeft)       isGoingLeft = true;
+    else if (holdRight) isGoingLeft = false;
+}
+
+void Player::hitGround(const GameObject* obj, bool /*notFlipped*/) {
+    // Core physics state from PlayerObject::hitGround (0x1404fa250)
+    int dir = isUpsideDown ? -1 : 1;
+    double prevVel = yVelocity;
+
+    isOnIce = (obj != nullptr && obj->isIceBlock);
+    yVelocity = 0.0;
+    isSliding = false;
+    touchingGround = true;
+    if (static_cast<double>(dir) * prevVel <= 5.0) {
+        lastLandTime = totalTime;
+        isOnGround = true;
+    }
+}
+
+Rect Player::outerRect() const {
+    float sz = hitboxSize * vehicleSize;
+    return Rect{
+        position.x - sz * 0.5f,
+        position.y - sz * 0.5f,
+        sz,
+        sz,
+    };
+}
+
+Rect Player::innerRect() const {
+    float sz = hitboxSize * vehicleSize * kInnerHitboxScale;
+    return Rect{
+        position.x - sz * 0.5f,
+        position.y - sz * 0.5f,
+        sz,
+        sz,
+    };
+}
+
+bool Player::collidedWithSolid(float physDt, const GameObject& obj, const Rect* overrideRect) {
+    // Core static & moving-block path from PlayerObject::collidedWithObjectInternal (0x1404efd50)
+    Rect pRect = outerRect();
+    Rect oRect = overrideRect ? *overrideRect : obj.rect();
+
+    if (!pRect.intersects(oRect)) {
+        return false;
+    }
+
+    float platSideTrim = isPlatformer ? 5.0f : 0.0f;
+    double snapMargin = (!isPlatformer || wasOnSlope || isOnSlope) ? 10.0 : 5.0;
+    if (stateScale > 0) {
+        snapMargin = 15.0;
+    }
+
+    int dir = isUpsideDown ? -1 : 1;
+    double signedMargin = static_cast<double>(dir) * snapMargin;
+    if (isFlyingMode() && !isPlatformer) {
+        signedMargin = static_cast<double>(static_cast<float>(dir) * 6.0f);
+    }
+    if (wasOnSlope) {
+        signedMargin += static_cast<double>(dir) * slopeCenterOffset;
+    }
+
+    // Moving platform vertical snap boost (0x1404f0080)
+    float objDeltaY = obj.position.y - obj.lastPosition.y;
+    bool movingUpTowardPlayer = (!isUpsideDown) ? (objDeltaY > 0.0f) : (objDeltaY < 0.0f);
+    if (physDt > 0.0f && movingUpTowardPlayer) {
+        double objVelY = static_cast<double>(std::abs(objDeltaY) / physDt);
+        signedMargin += static_cast<double>(dir) * objVelY;
+    }
+
+    double deltaY = static_cast<double>(position.y - lastPosition.y);
+    double bottomWithSnap =
+        static_cast<double>(position.y - pRect.height * 0.5f * static_cast<float>(dir)) + signedMargin;
+    double prevBottomWithSnap = bottomWithSnap - deltaY;
+
+    double topWithSnap =
+        static_cast<double>(position.y + pRect.height * 0.5f * static_cast<float>(dir)) - signedMargin;
+    double prevTopWithSnap = topWithSnap - deltaY;
+
+    double blockTop = static_cast<double>(oRect.maxY());
+    double blockBottom = static_cast<double>(oRect.minY());
+    double blockMinX = static_cast<double>(oRect.minX());
+    double blockMaxX = static_cast<double>(oRect.maxX());
+    double blockCenterX = static_cast<double>(oRect.x + oRect.width * 0.5f);
+
+    // Narrowed horizontal rect for top/bottom checks in platformer (0x1404f05d0)
+    Rect vertCheckRect{
+        pRect.x + platSideTrim * 0.5f,
+        pRect.y,
+        pRect.width - platSideTrim,
+        pRect.height,
+    };
+
+    bool canHeadBonk = isPlatformer || isFlyingMode() || isBall() || stateHitHead > 0 || stateFlipGravity > 0;
+    bool handledVertical = false;
+    bool waveCanSlide = !isWave() || stateDartSlide > 0; // Wave dies on solid blocks unless touching D-block (0x1404f0280)
+
+    if (waveCanSlide && vertCheckRect.intersects(oRect)) {
+        if (!isUpsideDown) {
+            bool aboveTop = (bottomWithSnap >= blockTop) || (prevBottomWithSnap >= blockTop);
+            if (aboveTop && yVelocity <= 0.0) {
+                position.y = static_cast<float>(static_cast<double>(pRect.height * 0.5f) + blockTop);
+                hitGround(&obj, false);
+                lastCollisionBottom = obj.id;
+                if (mode == GameMode::Cube && stateNoAutoJump > 0 && ringJumpedSincePress) {
+                    jumpBuffered = false;
+                }
+                return true;
+            }
+            // Ceiling / head bonk (normal gravity)
+            bool belowBottom = (topWithSnap <= blockBottom) || (prevTopWithSnap <= blockBottom);
+            if (canHeadBonk && !obj.isPassable && belowBottom && yVelocity >= 0.0) {
+                position.y = static_cast<float>(blockBottom - static_cast<double>(pRect.height * 0.5f));
+                yVelocity = 0.0;
+                lastCollisionTop = obj.id;
+                handledVertical = true;
+            }
+        } else {
+            bool belowBottom = (bottomWithSnap <= blockBottom) || (prevBottomWithSnap <= blockBottom);
+            if (belowBottom && yVelocity >= 0.0) {
+                position.y = static_cast<float>(blockBottom - static_cast<double>(pRect.height * 0.5f));
+                hitGround(&obj, false);
+                lastCollisionBottom = obj.id;
+                if (mode == GameMode::Cube && stateNoAutoJump > 0 && ringJumpedSincePress) {
+                    jumpBuffered = false;
+                }
+                return true;
+            }
+            // Ceiling / head bonk (upside down)
+            bool aboveTop = (topWithSnap >= blockTop) || (prevTopWithSnap >= blockTop);
+            if (canHeadBonk && !obj.isPassable && aboveTop && yVelocity <= 0.0) {
+                position.y = static_cast<float>(blockTop + static_cast<double>(pRect.height * 0.5f));
+                yVelocity = 0.0;
+                lastCollisionTop = obj.id;
+                handledVertical = true;
+            }
+        }
+    }
+
+    if (handledVertical) {
+        return true;
+    }
+
+    // Platformer horizontal wall pushout (0x1404f15f0)
+    if (isPlatformer && !obj.isPassable) {
+        Rect horizCheckRect{
+            pRect.x,
+            pRect.y + platSideTrim * 0.5f,
+            pRect.width,
+            pRect.height - platSideTrim,
+        };
+        double upperProbe = static_cast<double>(position.y + pRect.height * 0.5f) - snapMargin;
+        double lowerProbe = static_cast<double>(position.y - pRect.height * 0.5f) + snapMargin;
+        bool yOverlap = (upperProbe < blockTop && blockBottom < upperProbe) ||
+                        (lowerProbe < blockTop && blockBottom < lowerProbe);
+        if (horizCheckRect.intersects(oRect) && yOverlap) {
+            if (static_cast<double>(position.x) > blockCenterX) {
+                position.x = static_cast<float>(blockMaxX + static_cast<double>(pRect.width * 0.5f));
+                if (platformerXVelocity < 0.0) {
+                    platformerXVelocity = 0.0;
+                }
+            } else {
+                position.x = static_cast<float>(blockMinX - static_cast<double>(pRect.width * 0.5f));
+                if (platformerXVelocity > 0.0) {
+                    platformerXVelocity = 0.0;
+                }
+            }
+            if (isDashing) {
+                stopDashing();
+                jumpBuffered = false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Classic mode: 0.3x inner hitbox check -> lethal impact
+    if (!isPlatformer && !obj.isPassable && innerRect().intersects(oRect)) {
+        if (isSpider() && lastSpiderFlipTime != 0.0 &&
+            oRect.maxX() < innerRect().maxX() &&
+            (totalTime - lastSpiderFlipTime) < 0.03999999910593033) {
+            return true;
+        }
+        isDead = true;
+        return true;
+    }
+
+    return false;
+}
+
+bool Player::preSlopeCollision(float physDt, const GameObject& slope) {
+    // Exact logic of PlayerObject::preSlopeCollision (0x1404ed660)
+    if (slope.id == collidingWithSlopeId) {
+        return false;
+    }
+
+    Rect sRect = slope.rect();
+    Rect pRect = outerRect();
+
+    bool solidLeft = (slope.slopeDir == SlopeDirection::FloorDownhill ||
+                      slope.slopeDir == SlopeDirection::CeilingUphill);
+    bool solidTop = slope.slopeIsTop();
+    float vertTrim = (isPlatformer && (isOnSlope || wasOnSlope)) ? 5.0f : 0.0f;
+
+    bool handledSide = false;
+    float horizTrim = 0.0f;
+
+    if (solidLeft) {
+        if (position.x < sRect.x) {
+            handledSide = true;
+            horizTrim = (!isGoingLeft || isPlatformer) ? 0.0f : 1.0f;
+            float trim = horizTrim + vertTrim;
+            Rect edge{sRect.x, sRect.y + trim, 1.0f, sRect.height - trim * 2.0f};
+            if (pRect.intersects(edge)) {
+                collidedWithSolid(physDt, slope, &edge);
+            }
+        }
+    } else {
+        if (position.x > sRect.maxX()) {
+            handledSide = true;
+            horizTrim = (!isGoingLeft && !isPlatformer) ? 1.0f : 0.0f;
+            float trim = horizTrim + vertTrim;
+            Rect edge{sRect.maxX() - 1.0f, sRect.y + trim, 1.0f, sRect.height - trim * 2.0f};
+            if (pRect.intersects(edge)) {
+                collidedWithSolid(physDt, slope, &edge);
+            }
+        }
+    }
+
+    // Back horizontal face (bottom edge of floor slope, top edge of ceiling slope)
+    Rect baseEdge = solidTop
+        ? Rect{sRect.x + horizTrim, sRect.maxY() - 1.0f, sRect.width - horizTrim * 2.0f, 1.0f}
+        : Rect{sRect.x + horizTrim, sRect.y, sRect.width - horizTrim * 2.0f, 1.0f};
+
+    bool onSlopeSideOfBase = solidTop
+        ? (position.y < baseEdge.maxY())
+        : (position.y > baseEdge.maxY());
+
+    if (!onSlopeSideOfBase) {
+        handledSide = true;
+        if (pRect.intersects(baseEdge)) {
+            collidedWithSolid(physDt, slope, &baseEdge);
+        }
+    }
+
+    if (!sRect.intersects(pRect)) {
+        return true;
+    }
+    return handledSide;
+}
+
+void Player::collidedWithSlope(float physDt, const GameObject& slope, bool forced) {
+    // Exact logic of PlayerObject::collidedWithSlopeInternal (0x1404edb90)
+    if (!forced && preSlopeCollision(physDt, slope)) {
+        return;
+    }
+
+    Rect pRect = outerRect();
+    Rect sRect = slope.rect();
+
+    bool uphill = slope.slopeUphill();
+    bool isDownhill = !uphill;
+    bool movingLeft = isPlatformer ? (platformerXVelocity < 0.0) : isGoingLeft;
+    if (movingLeft) {
+        isDownhill = uphill;
+    }
+
+    bool isTop = slope.slopeIsTop();
+    if (isUpsideDown) {
+        isDownhill = !isDownhill;
+    }
+
+    int dir = isUpsideDown ? -1 : 1;
+    if (wasOnSlope && (static_cast<float>(dir) * slopeVelocity > 0.0f) &&
+        isDownhill && isCurrentSlopeTop == isTop && isCurrentSlopeTop == isUpsideDown) {
+        return;
+    }
+
+    float slopeVertSpeed = sRect.height /
+        static_cast<float>(static_cast<double>(sRect.width) /
+                           (static_cast<double>(playerSpeed) * speedMultiplier));
+    if (wasOnSlope && (static_cast<float>(dir) * slopeVelocity > 0.0f) &&
+        static_cast<double>(slopeVertSpeed) < currentSlopeYVelocity) {
+        return;
+    }
+
+    float snapPadding = static_cast<float>(isDownhill ? (wasOnSlope ? 4 : 1) : 0);
+
+    // Quick vertical bounds reject
+    float prevHalfDiag = (pRect.height * 0.5f) / std::cos(static_cast<float>(slopeRotation));
+    float probeY = isUpsideDown
+        ? (position.y + prevHalfDiag + snapPadding)
+        : (position.y - prevHalfDiag - snapPadding);
+
+    if (!wasOnSlope) {
+        Rect innerSlope{sRect.x, sRect.y + 1.0f, sRect.width, sRect.height - 2.0f};
+        if (!pRect.intersects(innerSlope)) {
+            return;
+        }
+    } else {
+        if (!isUpsideDown) {
+            if (sRect.maxY() < probeY) return;
+        } else {
+            if (probeY < sRect.y) return;
+        }
+    }
+
+    float angle = std::atan(sRect.height / sRect.width);
+    float halfDiag = (pRect.height / std::cos(angle)) * 0.5f;
+
+    float minY = sRect.minY();
+    float maxY = sRect.maxY();
+    double surfY = slope.slopeYPos(position.x);
+
+    float snapY = 0.0f;
+    bool atFarEdge = false;
+    bool atNearEdge = false;
+    if (!isTop) {
+        float topClamp = maxY + pRect.height * 0.5f;
+        float raw = static_cast<float>(surfY) + halfDiag;
+        atFarEdge = (raw >= topClamp);
+        snapY = atFarEdge ? topClamp : raw;
+        atNearEdge = (snapY <= minY);
+        if (atNearEdge) snapY = minY;
+    } else {
+        float botClamp = minY - pRect.height * 0.5f;
+        float raw = static_cast<float>(surfY) - halfDiag;
+        atFarEdge = (raw <= botClamp);
+        snapY = atFarEdge ? botClamp : raw;
+        atNearEdge = (snapY >= maxY);
+        if (atNearEdge) snapY = maxY;
+    }
+
+    bool isCeilingContact = (isUpsideDown != isTop);
+    bool shouldSnap = false;
+
+    if (!isCeilingContact) {
+        bool allowPadding = isDownhill && !isOnSlope &&
+                            (!isRising || isFlyingMode()) &&
+                            !(isShip() && jumpBuffered);
+        if (!isUpsideDown) {
+            if (position.y <= snapY) {
+                shouldSnap = true;
+            } else if (allowPadding && position.y < snapY + snapPadding) {
+                if (!isUfo() || yVelocity <= 0.0) {
+                    shouldSnap = true;
+                }
+            }
+        } else {
+            if (position.y >= snapY) {
+                shouldSnap = true;
+            } else if (allowPadding && position.y > snapY - snapPadding) {
+                if (!isUfo() || yVelocity >= 0.0) {
+                    shouldSnap = true;
+                }
+            }
+        }
+    } else {
+        // Ceiling slope contact
+        float ceilPad = isDownhill ? 0.0f : snapPadding;
+        if (!isUpsideDown) {
+            shouldSnap = (position.y >= snapY - ceilPad);
+        } else {
+            shouldSnap = (position.y <= snapY + ceilPad);
+        }
+        if (shouldSnap && !isFlyingMode() && !isBall() && !isPlatformer && stateHitHead < 1) {
+            bool grace = (gameModeChangedTime != 0.0 && (totalTime - gameModeChangedTime) < 0.10000000149011612) ||
+                         (lastFlipTime != 0.0 && (totalTime - lastFlipTime) < 0.10000000149011612);
+            if (!grace) {
+                float testY = isUpsideDown ? (position.y + 2.0f) : (position.y - 2.0f);
+                bool pastMargin = isUpsideDown ? (testY <= snapY) : (testY >= snapY);
+                if (pastMargin) {
+                    isDead = true;
+                    return;
+                }
+                isOnGround = false;
+                touchingGround = false;
+                return;
+            }
+        }
+    }
+
+    if (!shouldSnap) {
+        return;
+    }
+
+    if (slope.slopeIsHazard || (isWave() && stateDartSlide < 1 && !isPlatformer && stateHitHead < 1)) {
+        isDead = true;
+        return;
+    }
+
+    if (wasOnSlope && lastSlopeSnapY == static_cast<double>(snapY)) {
+        // Avoid redundant snap unless platformer standing still
+        if (!isPlatformer || std::abs(platformerXVelocity) >= 0.10000000149011612) {
+            return;
+        }
+    }
+
+    currentSlope = &slope;
+    slopeAngle = angle;
+    slopeAngleRadians = angle;
+    slopeCenterOffset = static_cast<double>(halfDiag - pRect.height * 0.5f);
+    isCurrentSlopeTop = isTop;
+    lastSlopeSnapY = static_cast<double>(snapY);
+    collidingWithSlopeId = slope.id;
+    slopeIsDownhill = isDownhill;
+    lastSlopeSnapAtFarEdge = atFarEdge;
+    lastSlopeSnapAtNearEdge = atNearEdge;
+
+    int rotSign = isUpsideDown ? -1 : 1;
+    if (!isDownhill) rotSign = -rotSign;
+    if (movingLeft)  rotSign = -rotSign;
+    slopeRotation = static_cast<double>(static_cast<float>(rotSign) * angle * kRadToDeg * kDegToRad);
+
+    position.y = snapY;
+    isOnSlope = true;
+    if (!wasOnSlope) {
+        slopeStartTime = totalTime;
+        yVelocityBeforeSlope = yVelocity;
+    }
+    slopeResnapped = isCeilingContact;
+
+    if (!isCeilingContact) {
+        float prevVy = static_cast<float>(yVelocity);
+        hitGround(&slope, false);
+        if ((!isUpsideDown && prevVy > 5.0f) || (isUpsideDown && prevVy < -5.0f)) {
+            setYVelocity(static_cast<double>(prevVy));
+        }
+        if (isPlatformer && std::abs(slopeAngleRadians * kRadToDeg) > 40.0f &&
+            prevVy < -5.0f && platformerXVelocity > 0.0) {
+            platformerXVelocity *= 0.5;
+        }
+    } else {
+        if (!isUpsideDown && yVelocity > 0.0) {
+            setYVelocity(0.0);
+        } else if (isUpsideDown && yVelocity < 0.0) {
+            setYVelocity(0.0);
+        }
+        isOnGround = false;
+        touchingGround = false;
+    }
+
+    currentSlopeYVelocity = static_cast<double>(slopeVertSpeed);
+    float angleFactor = std::min(1.1f, 0.8f / angle);
+    float sv = angleFactor * slopeVertSpeed * 1.4f;
+    if (isDownhill) {
+        sv = -sv;
+    }
+    slopeVelocity = static_cast<float>(dir) * sv;
+    if (isFlyingMode() || isBall()) {
+        slopeVelocity *= 0.75f;
+    }
+}
+
+void Player::postCollision(float /*physDt*/) {
+    // Core slope exit & launch boost from PlayerObject::postCollision (0x1404eb830)
+    if (isOnSlope && currentSlope != nullptr && !slopeResnapped) {
+        isOnIce = currentSlope->isIceBlock;
+    }
+
+    if (wasOnSlope && !isOnSlope) {
+        slopeEndTime = totalTime;
+
+        bool canLaunch = false;
+        if (!isUpsideDown) {
+            if ((slopeVelocity < 0.0f && yVelocity > static_cast<double>(slopeVelocity) && isCurrentSlopeTop) ||
+                (slopeVelocity > 0.0f && yVelocity < static_cast<double>(slopeVelocity) && !isCurrentSlopeTop)) {
+                canLaunch = true;
+            }
+        } else {
+            if ((slopeVelocity < 0.0f && yVelocity > static_cast<double>(slopeVelocity) && isCurrentSlopeTop) ||
+                (slopeVelocity > 0.0f && yVelocity < static_cast<double>(slopeVelocity) && !isCurrentSlopeTop)) {
+                canLaunch = true;
+            }
+        }
+
+        bool isCubeLikeRising = isRising && !isFlyingMode() && !isBall();
+        if (!isCubeLikeRising && canLaunch) {
+            double dtSlope = totalTime - slopeStartTime;
+            double ramp = 1.0;
+            if (dtSlope < 0.10000000149011612) {
+                ramp = std::max(0.4000000059604645, dtSlope * 10.0);
+            }
+            float launchVel = static_cast<float>(static_cast<double>(slopeVelocity) * ramp);
+            float cosA = std::cos(slopeAngle);
+            if (isPlatformer) {
+                int sign = (launchVel < 0.0f) ? -1 : 1;
+                launchVel = static_cast<float>(
+                    std::abs(static_cast<double>(std::tan(slopeAngle)) * platformerXVelocity) *
+                    1.100000023841858 * static_cast<double>(sign)
+                );
+            }
+
+            bool velHigher = false;
+            if ((!isUpsideDown && !(isCurrentSlopeTop && slopeIsDownhill)) ||
+                (isUpsideDown && !isCurrentSlopeTop && slopeIsDownhill)) {
+                velHigher = (static_cast<double>(launchVel) > yVelocity);
+            } else {
+                velHigher = (static_cast<double>(launchVel) < yVelocity);
+            }
+
+            bool platAllows = !isPlatformer ||
+                ((holdingLeft || holdingRight) &&
+                 std::abs(platformerXVelocity) >= static_cast<double>(cosA * 5.0f - 1.0f));
+
+            if (velHigher && platAllows) {
+                boostPlayer(launchVel);
+            }
+        } else {
+            // Smoothly detach off a downhill slope
+            bool goingDown = (!isUpsideDown) ? (slopeVelocity < 0.0f) : (slopeVelocity > 0.0f);
+            if (goingDown && !isRising && !jumpBuffered && !stateRingJump &&
+                isCurrentSlopeTop == isUpsideDown) {
+                touchingGround = false;
+                int dir = isUpsideDown ? -1 : 1;
+                setYVelocity(static_cast<double>(dir) * -currentSlopeYVelocity);
+                isOnGround = false;
+            }
+        }
+
+        if (slopeSpeedBonus > 0.0 &&
+            ((holdingLeft && lastSlideLeft) || (holdingRight && !lastSlideLeft))) {
+            isSliding = false;
+            slopeSpeedBonus = 0.0;
+            isMoving = true;
+        }
+
+        currentSlopeYVelocity = 0.0;
+        slopeVelocity = 0.0f;
+        slopeRotation = 0.0;
+        currentSlope = nullptr;
+        collidingWithSlopeId = -1;
+    }
+}
+
+void Player::startDashing(const GameObject& orb) {
+    // Exact logic of PlayerObject::startDashing (0x1404f3b20)
+    if (isDashing) {
+        return;
+    }
+    isDashing = true;
+    lastLandTime = 0.0;
+    dashRing = &orb;
+    dashStartTime = totalTime;
+
+    float deg = orb.rotationDeg;
+    if (orb.flipX) {
+        deg += 180.0f;
+    }
+    float angle = std::fmod(-deg, 360.0f);
+    if (angle > 180.0f)       angle -= 360.0f;
+    else if (angle < -180.0f) angle += 360.0f;
+
+    if (!isPlatformer) {
+        float offset = isGoingLeft ? 180.0f : 0.0f;
+        if (offset != 0.0f) {
+            angle += offset;
+            if (angle > 180.0f)       angle -= 360.0f;
+            else if (angle < -180.0f) angle += 360.0f;
+        }
+        if (std::abs(angle) > 90.0f) {
+            angle = (angle <= 0.0f ? -180.0f : 180.0f) - angle;
+            if (angle > 180.0f)       angle -= 360.0f;
+            else if (angle < -180.0f) angle += 360.0f;
+        }
+        angle = std::clamp(angle, -70.0f, 70.0f);
+        if (offset != 0.0f) {
+            angle -= offset;
+            if (angle > 180.0f)       angle -= 360.0f;
+            else if (angle < -180.0f) angle += 360.0f;
+        }
+    }
+
+    float rad = angle * kDegToRad;
+    float vx = std::cos(rad);
+    float vy = std::sin(rad);
+
+    if (!isPlatformer) {
+        float absVx = std::max(1e-5f, std::abs(vx));
+        dashY = static_cast<double>(vy / absVx);
+        dashX = std::abs(dashY);
+    } else {
+        double dashSpeed = static_cast<double>(playerSpeed) * speedMultiplier;
+        dashX = static_cast<double>(vx) * dashSpeed;
+        dashY = static_cast<double>(vy) * dashSpeed;
+        if (dashX < 0.0)      isGoingLeft = true;
+        else if (dashX > 0.0) isGoingLeft = false;
+    }
+    dashAngle = static_cast<double>(angle);
+}
+
+void Player::stopDashing() {
+    // Exact logic of PlayerObject::stopDashing (0x1404f4850)
+    if (!isDashing) {
+        return;
+    }
+    isDashing = false;
+    lastLandTime = 0.0;
+    if (isPlatformer && dashRing != nullptr) {
+        double boost = static_cast<double>(dashRing->dashEndBoost);
+        float vx = static_cast<float>(boost * dashX);
+        float vy = static_cast<float>(boost * dashY);
+        isAccelerating = true;
+        yVelocity = static_cast<double>(vy);
+        platformerXVelocity = static_cast<double>(vx);
+        affectedByForces = true;
+        if (dashRing->dashStopSlide) {
+            isAccelerating = false;
+            affectedByForces = false;
+        }
+    }
+    dashRing = nullptr;
+}
+
+void Player::spiderTeleport(const std::vector<GameObject>& objects, float minBoundY, float maxBoundY, bool dynamic) {
+    // Exact logic of PlayerObject::spiderTestJumpInternal (0x1404f25f0)
+    pendingSpiderTeleport = false;
+    if (isDead || isLocked) {
+        return;
+    }
+
+    Rect pRect = outerRect();
+    float hazardStripW = vehicleSize * 8.0f;
+
+    // Build vertical sweep rect (local_198) and narrow hazard sweep rect (local_178)
+    Rect sweep = pRect;
+    if (!isUpsideDown) {
+        sweep.y = pRect.y + (pRect.height - 2.0f);
+        sweep.height = maxBoundY - sweep.y;
+    } else {
+        sweep.height = (pRect.y - minBoundY) + 2.0f;
+        sweep.y = minBoundY;
+    }
+
+    Rect hazardSweep = sweep;
+    hazardSweep.x = pRect.x + (pRect.width - hazardStripW) * 0.5f;
+    hazardSweep.width = hazardStripW;
+
+    Rect wideSolidSweep = sweep;
+    wideSolidSweep.x = pRect.x;
+    wideSolidSweep.width = pRect.width + 4.0f;
+
+    if (!isPlatformer) {
+        sweep.width = pRect.width * 0.5f + 1.0f;
+        sweep.x = isGoingLeft
+            ? (pRect.x - pRect.width * 0.5f - 1.0f)
+            : (pRect.x + pRect.width * 0.5f);
+    } else {
+        sweep.x += 1.0f;
+        sweep.width -= 2.0f;
+    }
+
+    auto collectSolids = [&](const Rect& r) {
+        std::vector<const GameObject*> res;
+        for (const auto& obj : objects) {
+            if (obj.type != ObjectType::Solid && obj.type != ObjectType::Slope) {
+                continue;
+            }
+            if (obj.isPassable) {
+                continue;
+            }
+            if (r.intersects(obj.rect())) {
+                res.push_back(&obj);
+            }
+        }
+        std::sort(res.begin(), res.end(), [&](const GameObject* a, const GameObject* b) {
+            if (!isUpsideDown) {
+                return a->rect().minY() < b->rect().minY();
+            }
+            return a->rect().maxY() > b->rect().maxY();
+        });
+        return res;
+    };
+
+    std::vector<const GameObject*> hazards;
+    for (const auto& obj : objects) {
+        if (obj.type == ObjectType::Hazard && hazardSweep.intersects(obj.rect())) {
+            hazards.push_back(&obj);
+        }
+    }
+    std::sort(hazards.begin(), hazards.end(), [&](const GameObject* a, const GameObject* b) {
+        if (!isUpsideDown) return a->position.y < b->position.y;
+        return a->position.y > b->position.y;
+    });
+
+    bool usedWide = dynamic;
+    auto solids = collectSolids(dynamic ? wideSolidSweep : sweep);
+    if (solids.empty() && !hazards.empty() && !dynamic) {
+        usedWide = true;
+        solids = collectSolids(wideSolidSweep);
+    }
+
+    float targetY = 0.0f;
+    bool hitHazardDirectly = false;
+
+    if (solids.empty()) {
+        if (!hazards.empty()) {
+            hitHazardDirectly = true;
+            targetY = hazards.front()->position.y;
+        }
+    } else {
+        for (size_t i = 0; i < solids.size(); ++i) {
+            const GameObject* s = solids[i];
+            Rect sr = s->rect();
+            float candY = !isUpsideDown
+                ? (sr.minY() - pRect.height * 0.5f)
+                : (sr.maxY() + pRect.height * 0.5f);
+
+            bool isSlopeSurface = false;
+            if (s->type == ObjectType::Slope && s->slopeIsTop() != isUpsideDown) {
+                int dir = isUpsideDown ? -1 : 1;
+                candY = static_cast<float>(s->slopeYPos(position.x)) - pRect.height * 0.5f * static_cast<float>(dir);
+                isSlopeSurface = true;
+            }
+
+            // Ignore surfaces behind the player's current position (> 10u behind)
+            bool behind = !isUpsideDown ? (candY < position.y - 10.0f) : (candY > position.y + 10.0f);
+            if (behind) {
+                continue;
+            }
+
+            // Check if landing at candY would clip inside another solid
+            bool blocked = false;
+            Rect testBox = pRect;
+            testBox.y = candY - pRect.height * 0.5f;
+            for (size_t j = 0; j < solids.size(); ++j) {
+                if (i == j) continue;
+                Rect other = solids[j]->rect();
+                if (!isSlopeSurface) {
+                    other.y += 2.0f;
+                    other.height -= 4.0f;
+                }
+                if (other.intersects(testBox)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) {
+                targetY = candY;
+                break;
+            }
+        }
+    }
+
+    if (targetY == 0.0f) {
+        targetY = !isUpsideDown
+            ? (maxBoundY - pRect.height * 0.5f)
+            : (minBoundY + pRect.height * 0.5f);
+    }
+
+    // If a hazard sits strictly closer along the ray than the landing surface, stop on the hazard!
+    if (!hitHazardDirectly && !hazards.empty()) {
+        float hzY = hazards.front()->position.y;
+        bool hazardCloser = !isUpsideDown ? (hzY < targetY) : (hzY > targetY);
+        if (hazardCloser) {
+            if (!usedWide) {
+                spiderTeleport(objects, minBoundY, maxBoundY, true);
+                return;
+            }
+            targetY = hzY;
+        }
+    }
+
+    position.y = targetY;
+    flipGravity(!isUpsideDown);
+    setYVelocity(isUpsideDown ? 1.0 : -1.0);
+    jumpBuffered = false;
+    lastSpiderFlipTime = totalTime;
+}
+
+} // namespace gd
