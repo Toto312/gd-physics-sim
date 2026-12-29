@@ -1,12 +1,11 @@
-// Reference Geode SDK (GD 2.2091) mod hook for dumping exact 240 Hz physics traces
-// while playing or replaying a .gdr/.gdr2 macro (e.g. via Eclipse Menu) in real Geometry Dash.
+// Reference Geode SDK (GD 2.2091 / Geode 6.2.0) mod for dumping exact 240 Hz physics traces
+// while playing or replaying a .gdr2 macro (e.g. via Eclipse Menu) in real Geometry Dash.
 //
-// Usage:
-//   1. Drop this file into a Geode mod project (src/main.cpp) and load it alongside Eclipse Menu.
-//   2. Play or replay a level in GD. On every 240 Hz physics step it appends to:
-//      <geode-save-dir>/gd_physics_trace.csv
-//   3. Validate tick-by-tick against our standalone C++ simulator:
-//      ./build/gd_replay --level <level.txt> --replay <macro.gdr> --compare gd_physics_trace.csv --auto-align
+// Hooks GJBaseGameLayer::checkCollisions so it logs ONCE per 240 Hz physics sub-tick
+// regardless of monitor FPS (60/144/240 Hz), matching gd::Simulation::stepTick() 1:1.
+//
+// Output file:
+//   <AppData>/Local/GeometryDash/geode/mods/toto.trace-dumper/gd_physics_trace.csv
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -25,7 +24,10 @@ void openTraceFile() {
     if (gTraceFile.is_open()) {
         gTraceFile.close();
     }
-    auto path = Mod::get()->getSaveDir() / "gd_physics_trace.csv";
+    std::filesystem::path saveDir(Mod::get()->getSaveDir().string());
+    std::error_code ec;
+    std::filesystem::create_directories(saveDir, ec);
+    auto path = saveDir / "gd_physics_trace.csv";
     gTraceFile.open(path, std::ios::trunc);
     gTraceFile << "tick,x,y,yVelocity,onGround,upsideDown,dead,p2X,p2Y,p2YVelocity\n";
     gTraceFile << std::fixed << std::setprecision(6);
@@ -34,8 +36,8 @@ void openTraceFile() {
 } // namespace
 
 class $modify(TracePlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects)) {
             return false;
         }
         openTraceFile();
@@ -46,25 +48,25 @@ class $modify(TracePlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         openTraceFile();
     }
+
+    void onQuit() {
+        if (gTraceFile.is_open()) {
+            gTraceFile.flush();
+            gTraceFile.close();
+        }
+        PlayLayer::onQuit();
+    }
 };
 
 class $modify(TraceBaseGameLayer, GJBaseGameLayer) {
-    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-    }
+    int checkCollisions(PlayerObject* player, float dt, bool unk) {
+        int res = GJBaseGameLayer::checkCollisions(player, dt, unk);
 
-    void update(float dt) {
-        auto* p1 = m_player1;
-        auto* p2 = m_player2;
-        if (!p1 || !gTraceFile.is_open()) {
-            GJBaseGameLayer::update(dt);
-            return;
-        }
-
-        // Log after each 240 Hz step inside GJBaseGameLayer::update
-        GJBaseGameLayer::update(dt);
-        if (m_gameState.m_currentProgress > 0 || p1->getPositionX() > 0.0f) {
+        // Log once per 240 Hz physics tick right after P1 collision resolution
+        if (player == m_player1 && gTraceFile.is_open() && m_player1 != nullptr) {
             ++gTick;
+            auto* p1 = m_player1;
+            auto* p2 = m_player2;
             gTraceFile << gTick << ','
                        << p1->getPositionX() << ','
                        << p1->getPositionY() << ','
@@ -75,6 +77,10 @@ class $modify(TraceBaseGameLayer, GJBaseGameLayer) {
                        << (p2 ? p2->getPositionX() : 0.0f) << ','
                        << (p2 ? p2->getPositionY() : 0.0f) << ','
                        << (p2 ? p2->m_yVelocity : 0.0) << '\n';
+            if (p1->m_isDead) {
+                gTraceFile.flush();
+            }
         }
+        return res;
     }
 };

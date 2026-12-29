@@ -13,7 +13,17 @@ struct Player {
     // Position & kinematics
     Vec2 position{0.0f, kGroundTopY + kPlayerBaseSize * 0.5f};
     Vec2 lastPosition{0.0f, kGroundTopY + kPlayerBaseSize * 0.5f};
+    Vec2 lastPlayerPos{0.0f, kGroundTopY + kPlayerBaseSize * 0.5f};
     double yVelocity = 0.0;
+
+    // Rotation state (PlayerObject::updateRotation 0x1404ef390, runNormalRotation 0x1404eb4d0,
+    // runBallRotation 0x1404eb600, updateShipRotation 0x1404eefa0 — affects Player OBB2D!)
+    float rotationDeg = 0.0f;
+    float rotationSpeed = 0.0f;
+    float rotateSpeed = 1.0f;
+    bool isRotating = false;
+    bool isBallRotating = false;
+    bool ballSpinning = false;
 
     // Platformer horizontal kinematics (PlayerObject::updateMove, 0x1404e8310)
     bool isPlatformer = false;
@@ -60,6 +70,7 @@ struct Player {
     bool stateRingJump = false;      // m_stateRingJump
     bool statePreJump = false;       // m_statePreJump
     bool touchedRing = false;        // m_touchedRing
+    bool touchedCustomRing = false;  // m_touchedCustomRing (CustomRing / ToggleOrb 1594)
     bool ringJumpedSincePress = false;
     bool touchedPad = false;         // m_touchedPad
     bool isOnGround = true;          // m_isOnGround
@@ -80,9 +91,11 @@ struct Player {
     double dashX = 0.0;
     double dashY = 0.0;
 
-    // Spider teleport request / state (spiderTestJumpInternal 0x1404f25f0)
+    // Spider teleport, dual-gravity sync & custom orb request state
     bool pendingSpiderTeleport = false;
+    bool pendingDualGravitySync = false; // Set on GravityRing/GreenRing/GravityDashRing -> GJBaseGameLayer::flipGravity
     double lastSpiderFlipTime = 0.0;
+    std::vector<const GameObject*> pendingCustomRings;
 
     // Orb touch state (reset/refreshed per tick)
     std::vector<const GameObject*> touchingRings;
@@ -110,6 +123,10 @@ struct Player {
     double slopeStartTime = 0.0;
     double slopeEndTime = 0.0;
     double yVelocityBeforeSlope = 0.0;
+
+    // Cube staircase X-snap state (PlayerObject::checkSnapJumpToObject, 0x1404f1eb0)
+    const GameObject* objectSnappedTo = nullptr;
+    double snapDistance = 0.0;
 
     // Per-tick collision tracking & state timers
     int lastCollisionBottom = -1;
@@ -180,6 +197,16 @@ struct Player {
     void updateJump(float scaledDt);
     void updateMove(float scaledDt);
 
+    // Rotation update (0x1404ef390, 0x1404ef5b0, 0x1404eefa0, 0x1404eb4d0, 0x1404eb600, 0x1404eb730)
+    void stopRotation();
+    void runNormalRotation(bool notNormalMode = false, float speed = 1.0f);
+    void runBallRotation(float speed = 1.0f);
+    void runBallRotation2();
+    float convertToClosestRotation(float targetDeg) const;
+    void updateRotation(float physDt);
+    void updateRotationTo(float physDt, float targetDeg);
+    void updateShipRotation(float physDt);
+
     // Pads, orbs, dash & spider (0x1404fdae0, 0x1404fdc90, 0x1404f6f50, 0x1404f3b20, 0x1404f4850, 0x1404f25f0)
     void propellPlayer(float bumpMod);
     void bumpPlayer(float bumpMod, ObjectType padType, const GameObject* obj = nullptr);
@@ -190,8 +217,9 @@ struct Player {
     void spiderTeleport(const std::vector<GameObject>& objects, float minBoundY, float maxBoundY, bool dynamic = false);
     void resetTouchedRings();
 
-    // Ground, solid & slope collisions (0x1404fa250, 0x1404efd50, 0x1404ed660, 0x1404edb90, 0x1404eb830)
+    // Ground, solid & slope collisions (0x1404fa250, 0x1404efd50, 0x1404f1eb0, 0x1404ed660, 0x1404edb90, 0x1404eb830)
     void hitGround(const GameObject* obj, bool notFlipped);
+    void checkSnapJumpToObject(const GameObject* obj);
     bool collidedWithSolid(float physDt, GameObject& obj, const Rect* overrideRect = nullptr);
     bool preSlopeCollision(float physDt, GameObject& slope);
     void collidedWithSlope(float physDt, GameObject& slope, bool forced = false);

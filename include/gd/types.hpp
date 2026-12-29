@@ -98,6 +98,7 @@ enum class ObjectType : uint8_t {
     DashRing,
     GravityDashRing,
     SpiderOrb,
+    CustomRing, // 1594: Toggle / Trigger Orb
 
     // Gravity / Size / Speed / Dual Portals
     NormalGravityPortal,
@@ -126,12 +127,14 @@ enum class ObjectType : uint8_t {
     HBlock, // 1859 (0x743): Cube survives hitting head on ceiling
 
     // Triggers
-    MoveTrigger,     // 901: Moves all objects in targetGroupId
-    ToggleTrigger,   // 1049: Enables/disables all objects in targetGroupId
-    SpawnTrigger,    // 1268: Triggers spawn-triggered triggers in targetGroupId after delay
-    RotateTrigger,   // 1346: Rotates objects in targetGroupId around centerGroupId
-    ReverseTrigger,  // 1917: Reverses player horizontal travel direction
-    TimeWarpTrigger, // 1935: Changes simulation timeWarp factor
+    MoveTrigger,          // 901: Moves all objects in targetGroupId
+    ToggleTrigger,        // 1049: Enables/disables all objects in targetGroupId
+    SpawnTrigger,         // 1268: Triggers spawn-triggered triggers in targetGroupId after delay
+    RotateTrigger,        // 1346: Rotates objects in targetGroupId around centerGroupId
+    StopTrigger,          // 1616: Stops active triggers belonging to targetGroupId
+    FollowPlayerYTrigger, // 1814: Moves objects in targetGroupId toward player Y
+    ReverseTrigger,       // 1917: Reverses player horizontal travel direction
+    TimeWarpTrigger,      // 1935: Changes simulation timeWarp factor
 };
 
 // Exact Cocos2d-x / Geometry Dash EasingType enum (0..18)
@@ -198,12 +201,27 @@ struct TimeWarpTriggerData {
     float timeMod = 1.0f; // key 120: 0.1..2.0
 };
 
+struct StopTriggerData {
+    int targetGroupId = 0; // key 51: stops active triggers whose own groups contain this ID
+};
+
+struct FollowPlayerYTriggerData {
+    int targetGroupId = 0; // key 51
+    float duration = 0.5f; // key 10
+    float speed = 1.0f;    // key 90 (m_followYSpeed)
+    float delay = 0.0f;    // key 91 (m_followYDelay)
+    int offset = 0;        // key 92 (m_followYOffset)
+    float maxSpeed = 0.0f; // key 105 (m_followYMaxSpeed, 0 = unlimited)
+};
+
 constexpr bool isTriggerType(ObjectType t) {
     switch (t) {
         case ObjectType::MoveTrigger:
         case ObjectType::ToggleTrigger:
         case ObjectType::SpawnTrigger:
         case ObjectType::RotateTrigger:
+        case ObjectType::StopTrigger:
+        case ObjectType::FollowPlayerYTrigger:
         case ObjectType::ReverseTrigger:
         case ObjectType::TimeWarpTrigger:
             return true;
@@ -223,6 +241,7 @@ constexpr bool isOrbType(ObjectType t) {
         case ObjectType::DashRing:
         case ObjectType::GravityDashRing:
         case ObjectType::SpiderOrb:
+        case ObjectType::CustomRing:
             return true;
         default:
             return false;
@@ -345,6 +364,8 @@ struct GameObject {
     ToggleTriggerData toggleTrigger{};
     SpawnTriggerData spawnTrigger{};
     RotateTriggerData rotateTrigger{};
+    StopTriggerData stopTrigger{};
+    FollowPlayerYTriggerData followPlayerYTrigger{};
     TimeWarpTriggerData timeWarpTrigger{};
 
     constexpr bool slopeUphill() const {

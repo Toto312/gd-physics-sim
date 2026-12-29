@@ -284,7 +284,11 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         float scaleX = kv.count("128") ? parseFloat(kv["128"], scale) : scale;
                         float scaleY = kv.count("129") ? parseFloat(kv["129"], scale) : scale;
                         bool multi = kv.count("99") && parseInt(kv["99"], 0) != 0;
-                        bool noTouch = kv.count("135") && parseInt(kv["135"], 0) != 0;
+                        bool passable = kv.count("134") && parseInt(kv["134"], 0) != 0;
+                        bool noTouch = kv.count("121") && parseInt(kv["121"], 0) != 0;
+                        if (noTouch && !isTriggerType(spec.type)) {
+                            ++result.skippedDecorationObjects;
+                        } else {
 
                         // GD key 3 is already the real sprite center relative to ground top (y = 90)
                         // Apply m_customBoxOffset (flip first, then rotate) if present
@@ -323,7 +327,7 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         obj.rotationDeg = rot;
                         obj.flipX = flipX;
                         obj.flipY = flipY;
-                        obj.isPassable = noTouch;
+                        obj.isPassable = passable;
                         obj.multiActivate = multi;
                         obj.touchTriggered = kv.count("11") && parseInt(kv["11"], 0) != 0;
                         obj.spawnTriggered = kv.count("62") && parseInt(kv["62"], 0) != 0;
@@ -370,7 +374,7 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                             mt.useTarget      = kv.count("100") && parseInt(kv["100"], 0) != 0;
                             mt.centerGroupId  = kv.count("71") ? parseInt(kv["71"], 0) : 0;
                             mt.targetMode     = kv.count("101") ? parseInt(kv["101"], 0) : 0;
-                        } else if (spec.type == ObjectType::ToggleTrigger) {
+                        } else if (spec.type == ObjectType::ToggleTrigger || spec.type == ObjectType::CustomRing) {
                             obj.toggleTrigger.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
                             obj.toggleTrigger.activateGroup = kv.count("56") && parseInt(kv["56"], 0) != 0;
                         } else if (spec.type == ObjectType::SpawnTrigger) {
@@ -386,6 +390,16 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                             rt.easing             = static_cast<EasingType>(kv.count("30") ? parseInt(kv["30"], 0) : 0);
                             rt.easingRate         = kv.count("85") ? parseFloat(kv["85"], 2.0f) : 2.0f;
                             rt.lockObjectRotation = kv.count("70") && parseInt(kv["70"], 0) != 0;
+                        } else if (spec.type == ObjectType::StopTrigger) {
+                            obj.stopTrigger.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                        } else if (spec.type == ObjectType::FollowPlayerYTrigger) {
+                            auto& fy = obj.followPlayerYTrigger;
+                            fy.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            fy.duration      = kv.count("10") ? parseFloat(kv["10"], 0.5f) : 0.5f;
+                            fy.speed         = kv.count("90") ? parseFloat(kv["90"], 1.0f) : 1.0f;
+                            fy.delay         = kv.count("91") ? parseFloat(kv["91"], 0.0f) : 0.0f;
+                            fy.offset        = kv.count("92") ? parseInt(kv["92"], 0) : 0;
+                            fy.maxSpeed      = kv.count("105") ? parseFloat(kv["105"], 0.0f) : 0.0f;
                         } else if (spec.type == ObjectType::TimeWarpTrigger) {
                             obj.timeWarpTrigger.timeMod = kv.count("120") ? parseFloat(kv["120"], 1.0f) : 1.0f;
                         }
@@ -396,6 +410,7 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         }
 
                         result.level.objects.push_back(obj);
+                        }
                     }
                 }
             }
@@ -408,11 +423,7 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
     }
 
     // Sort objects by X for clean deterministic iteration
-    std::stable_sort(result.level.objects.begin(), result.level.objects.end(),
-                     [](const GameObject& a, const GameObject& b) {
-                         return a.position.x < b.position.x;
-                     });
-
+    // Preserve exact GD level-string object order (matches m_calcNonEffectObjects & reverse solid collision order)
     return result;
 }
 

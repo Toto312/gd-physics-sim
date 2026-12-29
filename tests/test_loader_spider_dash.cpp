@@ -156,10 +156,11 @@ void testStringAndGmdParsing() {
     auto loaded = gd::loadLevelFromString(raw, "Synthetic");
     expect(loaded.level.startSpeed == gd::Speed::Fast, "kA4=2 must parse as Fast (2x)");
     expect(loaded.level.objects.size() == 4, "Should parse all 4 gameplay objects");
-    expect(loaded.level.objects[0].type == gd::ObjectType::YellowJumpPad, "Sorted by X: pad first");
-    expect(loaded.level.objects[1].type == gd::ObjectType::Solid, "Solid second");
-    expect(loaded.level.objects[2].type == gd::ObjectType::Slope, "Slope third");
-    expect(loaded.level.objects[3].type == gd::ObjectType::Hazard, "Spike fourth");
+    // Level loader preserves exact GD level-string creation order (required for reverse solid collision & X-snap parity)
+    expect(loaded.level.objects[0].type == gd::ObjectType::Solid, "Creation order: Solid first");
+    expect(loaded.level.objects[1].type == gd::ObjectType::Hazard, "Creation order: Spike second");
+    expect(loaded.level.objects[2].type == gd::ObjectType::YellowJumpPad, "Creation order: Pad third");
+    expect(loaded.level.objects[3].type == gd::ObjectType::Slope, "Creation order: Slope fourth");
 }
 
 // 4. Real official Stereo Madness (Resources/levels/1.txt) simulation!

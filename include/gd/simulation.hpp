@@ -57,6 +57,7 @@ struct ActiveMoveAction {
     float prevPlayerX = 0.0f;
     float prevPlayerY = 0.0f;
     bool finished = false;
+    std::vector<int> sourceGroups;
 };
 
 struct ActiveRotateAction {
@@ -71,11 +72,25 @@ struct ActiveRotateAction {
     double elapsed = 0.0;
     double prevEased = 0.0;
     bool finished = false;
+    std::vector<int> sourceGroups;
+};
+
+struct ActiveFollowPlayerYAction {
+    int targetGroupId = 0;
+    float duration = 0.0f;
+    float speed = 1.0f;
+    int offset = 0;
+    float maxSpeed = 0.0f;
+
+    double elapsed = 0.0;
+    bool finished = false;
+    std::vector<int> sourceGroups;
 };
 
 struct PendingSpawnAction {
     int targetGroupId = 0;
     double remainingDelay = 0.0;
+    std::vector<int> sourceGroups;
 };
 
 // Lightweight zero-copy checkpoint for fast save/restore (used by Click Windows & bots)
@@ -92,9 +107,11 @@ struct SimulationState {
     Player player2;
     int p1CurrentSlopeIdx = -1;
     int p1DashRingIdx = -1;
+    int p1SnappedObjIdx = -1;
     std::vector<int> p1TouchingRingIndices;
     int p2CurrentSlopeIdx = -1;
     int p2DashRingIdx = -1;
+    int p2SnappedObjIdx = -1;
     std::vector<int> p2TouchingRingIndices;
 
     bool isDualMode = false;
@@ -112,6 +129,7 @@ struct SimulationState {
 
     std::vector<ActiveMoveAction> activeMoves;
     std::vector<ActiveRotateAction> activeRotates;
+    std::vector<ActiveFollowPlayerYAction> activeFollowPlayerY;
     std::vector<PendingSpawnAction> pendingSpawns;
     std::unordered_set<int> triggeredIds;
 
@@ -170,12 +188,16 @@ private:
     void playerTouchedRing(Player& p, const GameObject& orb);
     void activateModePortal(Player& p, GameMode newMode, const GameObject* portal);
     void toggleDualMode(const GameObject* portal, bool dual, Player& triggeringPlayer);
+    void syncDualGravity(Player& flippedPlayer);
+    void flipGravityLinked(Player& p, bool flip);
     void updateDualGround(const GameObject* portal);
     void activateTrigger(const GameObject& trigger);
     void triggerMoveCommand(const GameObject& trigger);
     void triggerToggleCommand(const GameObject& trigger);
     void triggerSpawnCommand(const GameObject& trigger);
     void triggerRotateCommand(const GameObject& trigger);
+    void triggerStopCommand(const GameObject& trigger);
+    void triggerFollowPlayerYCommand(const GameObject& trigger);
     void executeSpawnGroup(int groupId, int depth = 0);
     void processTriggers(double stepDt);
     void applyGroupMove(int groupId, float dx, float dy);
@@ -207,6 +229,7 @@ private:
 
     std::vector<ActiveMoveAction> activeMoves_;
     std::vector<ActiveRotateAction> activeRotates_;
+    std::vector<ActiveFollowPlayerYAction> activeFollowPlayerY_;
     std::vector<PendingSpawnAction> pendingSpawns_;
     std::unordered_set<int> triggeredIds_;
     Player player_;

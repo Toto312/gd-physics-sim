@@ -201,8 +201,155 @@ void testCompleteObjectTableFromGhidra() {
     CHECK(gd::lookupObjectSpec(1346).type == gd::ObjectType::RotateTrigger, "ID 1346 is RotateTrigger");
     CHECK(gd::lookupObjectSpec(1917).type == gd::ObjectType::ReverseTrigger, "ID 1917 is ReverseTrigger");
     CHECK(gd::lookupObjectSpec(1935).type == gd::ObjectType::TimeWarpTrigger, "ID 1935 is TimeWarpTrigger");
+    CHECK(gd::lookupObjectSpec(1594).type == gd::ObjectType::CustomRing, "ID 1594 is CustomRing (Toggle Orb)");
+    CHECK(gd::lookupObjectSpec(1616).type == gd::ObjectType::StopTrigger, "ID 1616 is StopTrigger");
+    CHECK(gd::lookupObjectSpec(1814).type == gd::ObjectType::FollowPlayerYTrigger, "ID 1814 is FollowPlayerYTrigger");
 
     std::cout << "[PASS] testCompleteObjectTableFromGhidra\n";
+}
+
+void testFollowPlayerYAndStopTrigger() {
+    // FollowPlayerYTrigger (1814) makes group 1 follow player Y with speed=1.0, offset=+30.
+    // StopTrigger (1616) at x=200 stops triggers in group 50 (including the FollowPlayerYTrigger).
+    std::string raw =
+        "kA2,0;"
+        "1,1814,2,10,3,15,57,50,51,1,10,5.0,90,1.0,92,30;"
+        "1,1616,2,200,3,15,51,50;"
+        "1,36,2,400,3,15,57,1;";
+
+    auto loaded = gd::loadLevelFromString(raw, "follow_y_stop");
+    gd::Simulation sim(loaded.level);
+    sim.setInputs({
+        {.tick = 40, .isPush = true,  .button = gd::PlayerButton::Jump},
+        {.tick = 50, .isPush = false, .button = gd::PlayerButton::Jump},
+        {.tick = 200, .isPush = true, .button = gd::PlayerButton::Jump},
+        {.tick = 210, .isPush = false,.button = gd::PlayerButton::Jump},
+    });
+
+    auto orbY = [&]() {
+        for (const auto& o : sim.objects()) {
+            if (o.gdObjectId == 36) return o.position.y;
+        }
+        return 0.0f;
+    };
+
+    sim.runTicks(80); // Player jumped while FollowPlayerY is active
+    CHECK(orbY() > 140.0f, "FollowPlayerYTrigger must raise target group Y as player jumps");
+
+    // Cross x=200 (~tick 154) so StopTrigger cancels group 50, then wait until second jump at tick 200
+    sim.runTicks(115); // tick 195
+    float yAfterStop = orbY();
+    sim.runTicks(45); // tick 240 (during second jump)
+    CHECK(std::abs(orbY() - yAfterStop) < 0.01f, "StopTrigger (1616) must halt FollowPlayerYTrigger in group 50");
+
+    std::cout << "[PASS] testFollowPlayerYAndStopTrigger\n";
+}
+
+void testCustomToggleOrbAndPassableBlocks() {
+    // CustomRing / Toggle Orb (1594) at x=60 toggles group 2 OFF when clicked (even while airborne),
+    // and a key-134 passable solid block at x=120 lets player pass upward through it from below.
+    std::string raw =
+        "kA2,0;"
+        "1,1594,2,60,3,20,51,2,56,0;"
+        "1,1,2,180,3,15,57,2;"
+        "1,1,2,260,3,45,134,1;"
+        "1,8,2,290,3,15,121,1;"; // key 121 (noTouch) hazard must be skipped
+
+    auto loaded = gd::loadLevelFromString(raw, "toggle_orb_passable");
+    gd::Simulation sim(loaded.level);
+    sim.setInputs({
+        {.tick = 40, .isPush = true,  .button = gd::PlayerButton::Jump},
+        {.tick = 48, .isPush = false, .button = gd::PlayerButton::Jump},
+        {.tick = 185, .isPush = true, .button = gd::PlayerButton::Jump},
+        {.tick = 195, .isPush = false,.button = gd::PlayerButton::Jump},
+    });
+    sim.runTicks(300);
+    CHECK(!sim.isDead(), "Toggle Orb (1594), passable block (134), and noTouch spike (121) must all allow safe passage");
+    CHECK(sim.player().position.x > 350.0f, "Player must advance past all obstacles");
+
+    std::cout << "[PASS] testCustomToggleOrbAndPassableBlocks\n";
+}
+
+void testAcuPhysicsParityMechanics() {
+    // 1) Mini mode spawn position is always y = 105.0f (PlayLayer::resetLevel)
+    {
+        gd::Level lvl;
+        lvl.startMini = true;
+        gd::Simulation sim(lvl);
+        CHECK(std::abs(sim.player().position.y - 105.0f) < 1e-4f, "Mini mode must spawn at y=105");
+        CHECK(!sim.player().isOnGround, "Mini mode spawns airborne at y=105");
+    }
+
+    // 2) Flying mode EXIT halves yVelocity (toggleFlyMode(false) / toggleDartMode(false))
+    {
+        gd::Player p;
+        p.setGameMode(gd::GameMode::Ship);
+        p.yVelocity = 6.0;
+        p.setGameMode(gd::GameMode::Cube);
+        CHECK(std::abs(p.yVelocity - 3.0) < 1e-6, "Exiting Ship to Cube must halve yVelocity (6.0 -> 3.0)");
+    }
+
+    // 3) Entering Robot mode sets accelerationOrSpeed = 1.5 (toggleRobotMode, 0x1404f99d0)
+    //    so a mid-air Cube jump entering a Robot portal does not get Robot hold-boost.
+    {
+        gd::Player p;
+        p.accelerationOrSpeed = 0.0;
+        p.setGameMode(gd::GameMode::Robot);
+        CHECK(std::abs(p.accelerationOrSpeed - 1.5) < 1e-6, "Entering Robot mode must set accelerationOrSpeed=1.5");
+    }
+
+    // 4) Dual Mode linked gravity (GJBaseGameLayer::flipGravity, 0x140319e20):
+    //    flipping P1 via InverseGravityPortal also flips P2 to opposite gravity when in same mode.
+    {
+        std::string raw =
+            "kA2,0;"
+            "1,286,2,40,3,15;"    // DualPortal on ground path (wy=105)
+            "1,11,2,120,3,15;";   // InverseGravityPortal at bottom (hit by P1)
+        auto loaded = gd::loadLevelFromString(raw, "dual_linked_grav");
+        gd::Simulation sim(loaded.level);
+        sim.runTicks(120);
+        CHECK(sim.isDualMode(), "Must be in Dual Mode");
+        CHECK(sim.player1().isUpsideDown, "P1 must flip to upsideDown after hitting InverseGravityPortal");
+        CHECK(!sim.player2().isUpsideDown, "P2 must mirror to !P1.isUpsideDown via GJBaseGameLayer::flipGravity");
+    }
+
+    // 5) Player OBB2D rotation updates during Cube jump (PlayerObject::updateRotation, 0x1404ef390)
+    {
+        gd::Level lvl;
+        gd::Simulation sim(lvl);
+        sim.setInputs({
+            {.tick = 5,  .isPush = true,  .button = gd::PlayerButton::Jump},
+            {.tick = 15, .isPush = false, .button = gd::PlayerButton::Jump},
+        });
+        sim.runTicks(35);
+        CHECK(sim.player().rotationDeg > 30.0f, "Airborne Cube jump must advance player rotationDeg");
+    }
+
+    // 6) Moving uphill slope detaches on repeated far-edge clamp instead of sticking
+    {
+        // Slope (id 1339, 60x30) at x=90 moving upward by +30 over 2s
+        std::string raw =
+            "kA2,0;"
+            "1,901,2,5,3,15,51,1,28,0,29,30,10,2.0,30,0;"
+            "1,1339,2,90,3,15,57,1;";
+        auto loaded = gd::loadLevelFromString(raw, "moving_slope_detach");
+        gd::Simulation sim(loaded.level);
+        float maxY = 0.0f;
+        float detachX = 0.0f;
+        bool wasSlope = false;
+        for (int i = 0; i < 140; ++i) {
+            sim.stepTick();
+            maxY = std::max(maxY, sim.player().position.y);
+            if (wasSlope && !sim.player().isOnSlope && detachX == 0.0f) {
+                detachX = sim.player().position.x;
+            }
+            wasSlope = sim.player().isOnSlope;
+        }
+        CHECK(detachX > 95.0f && detachX < 130.0f, "Player must detach promptly at moving slope far edge");
+        CHECK(maxY > 140.0f, "Player must launch off moving uphill slope");
+    }
+
+    std::cout << "[PASS] testAcuPhysicsParityMechanics\n";
 }
 
 } // namespace
@@ -213,6 +360,9 @@ int main() {
     testRotateTriggerOrbitalAndOBB();
     testTimeWarpAndReverseTriggers();
     testCompleteObjectTableFromGhidra();
+    testFollowPlayerYAndStopTrigger();
+    testCustomToggleOrbAndPassableBlocks();
+    testAcuPhysicsParityMechanics();
 
     if (gFailures > 0) {
         std::cerr << gFailures << " test(s) failed.\n";

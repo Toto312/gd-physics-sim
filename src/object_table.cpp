@@ -774,6 +774,8 @@ constexpr std::array<ObjectSpec, kMaxObjectId + 1> buildObjectTable() {
     t[1581] = {true, ObjectType::Solid, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1582] = {true, ObjectType::Hazard, 27.00f, 26.00f, 0.00f, 0.00f, Speed::Normal, false, false, 4.00f};
     t[1583] = {true, ObjectType::Hazard, 31.00f, 23.00f, 0.00f, 0.00f, Speed::Normal, false, false, 4.00f};
+    t[1594] = {true, ObjectType::CustomRing, 36.00f, 36.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
+    t[1616] = {true, ObjectType::StopTrigger, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1619] = {true, ObjectType::Hazard, 49.00f, 39.00f, 0.00f, 0.00f, Speed::Normal, false, false, 25.00f};
     t[1620] = {true, ObjectType::Hazard, 32.00f, 32.00f, 0.00f, 0.00f, Speed::Normal, false, false, 15.00f};
     t[1701] = {true, ObjectType::Hazard, 12.00f, 12.00f, 0.00f, 0.00f, Speed::Normal, false, false, 6.00f};
@@ -823,6 +825,7 @@ constexpr std::array<ObjectSpec, kMaxObjectId + 1> buildObjectTable() {
     t[1751] = {true, ObjectType::GravityDashRing, 36.00f, 36.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1755] = {true, ObjectType::DBlock, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1813] = {true, ObjectType::JBlock, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
+    t[1814] = {true, ObjectType::FollowPlayerYTrigger, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1822] = {true, ObjectType::Solid, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1829] = {true, ObjectType::SBlock, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
     t[1859] = {true, ObjectType::HBlock, 30.00f, 30.00f, 0.00f, 0.00f, Speed::Normal, false, false, 0.00f};
