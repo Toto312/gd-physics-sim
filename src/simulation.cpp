@@ -121,20 +121,36 @@ void Simulation::reset() {
     activeMoves_.clear();
     activeRotates_.clear();
     activeFollowPlayerY_.clear();
+    activeFollows_.clear();
+    activeTouchActions_.clear();
+    activeCollisionWatchers_.clear();
+    activeScales_.clear();
     pendingSpawns_.clear();
     triggeredIds_.clear();
+    toggledOffGroups_.clear();
+    dualTouchTriggerActive_ = false;
 
     player_ = Player{};
     player2_ = Player{};
     player_.isPlatformer = level_.isPlatformer;
     player2_.isPlatformer = level_.isPlatformer;
+    player_.fixGravityBug = level_.fixGravityBug;
+    player2_.fixGravityBug = level_.fixGravityBug;
+    player_.fixRobotJump = level_.fixRobotJump;
+    player2_.fixRobotJump = level_.fixRobotJump;
+    player_.decreaseBoostSlide = level_.decreaseBoostSlide;
+    player2_.decreaseBoostSlide = level_.decreaseBoostSlide;
+    player_.enablePlayerSqueeze = level_.enablePlayerSqueeze;
+    player2_.enablePlayerSqueeze = level_.enablePlayerSqueeze;
+    player_.isGoingLeft = level_.reverseGameplay;
+    player2_.isGoingLeft = level_.reverseGameplay;
     player_.setSpeed(level_.startSpeed);
     player2_.setSpeed(level_.startSpeed);
 
     isDualMode_ = false;
     playerDied_ = false;
     flyGroundActive_ = false;
-    isFreeMode_ = false;
+    isFreeMode_ = level_.startFreeMode;
     minPortalY_ = kGroundTopY;
     maxPortalY_ = kGroundTopY + 300.0f;
     dualPortalY_ = kGroundTopY + 135.0f;
@@ -170,6 +186,7 @@ void Simulation::rebuildSpatialGrid() {
     // Mirrors GJBaseGameLayer::m_nonEffectObjects (100x100u X/Y sections) + m_calcNonEffectObjects
     spatialGrid_.clear();
     groupObjects_.clear();
+    collisionBlockIds_.clear();
     dynamicIndices_.clear();
     movableTriggerIndices_.clear();
     xLineTriggerIndices_.clear();
@@ -182,17 +199,52 @@ void Simulation::rebuildSpatialGrid() {
                 groupObjects_[g].push_back(i);
             }
         }
+        if (obj.type == ObjectType::CollisionBlock && obj.collision.blockAId >= 0) {
+            collisionBlockIds_[obj.collision.blockAId].push_back(i);
+        }
         if (obj.type == ObjectType::MoveTrigger && obj.moveTrigger.targetGroupId > 0) {
             dynamicGroups.insert(obj.moveTrigger.targetGroupId);
         } else if (obj.type == ObjectType::RotateTrigger && obj.rotateTrigger.targetGroupId > 0) {
             dynamicGroups.insert(obj.rotateTrigger.targetGroupId);
         } else if (obj.type == ObjectType::FollowPlayerYTrigger && obj.followPlayerYTrigger.targetGroupId > 0) {
             dynamicGroups.insert(obj.followPlayerYTrigger.targetGroupId);
+        } else if (obj.type == ObjectType::FollowTrigger && obj.followTrigger.targetGroupId > 0) {
+            dynamicGroups.insert(obj.followTrigger.targetGroupId);
+        } else if (obj.type == ObjectType::ScaleTrigger && obj.scaleTrigger.targetGroupId > 0) {
+            dynamicGroups.insert(obj.scaleTrigger.targetGroupId);
         }
     }
 
     for (size_t i = 0; i < objects_.size(); ++i) {
         const auto& obj = objects_[i];
+        if (obj.type == ObjectType::TeleportExit) {
+            // Passive exit marker — never collides with player, only referenced by group
+            bool isDynamic = false;
+            for (int g : obj.groups) {
+                if (dynamicGroups.count(g) != 0) {
+                    isDynamic = true;
+                    break;
+                }
+            }
+            if (isDynamic) {
+                movableTriggerIndices_.push_back(i);
+            }
+            continue;
+        }
+        if (obj.type == ObjectType::CollisionBlock) {
+            // Collision blocks only participate in updateCollisionBlocks(), never player solid/hazard checks
+            bool isDynamic = false;
+            for (int g : obj.groups) {
+                if (dynamicGroups.count(g) != 0) {
+                    isDynamic = true;
+                    break;
+                }
+            }
+            if (isDynamic) {
+                movableTriggerIndices_.push_back(i);
+            }
+            continue;
+        }
         if (isTriggerType(obj.type)) {
             bool isDynamic = false;
             for (int g : obj.groups) {
@@ -391,20 +443,59 @@ double Simulation::getModifiedDelta(float dt) {
 }
 
 void Simulation::handleButton(bool down, PlayerButton button, bool isPlayer1) {
-    // Exact logic of GJBaseGameLayer::handleButton (0x14033c5b0)
+    // Exact logic of GJBaseGameLayer::handleButton (0x14033c5b0) + GJEffectManager::playerButton (0x14036c910)
     if (!level_.isPlatformer && (button == PlayerButton::Left || button == PlayerButton::Right)) {
         return;
     }
 
+    bool hasDualTouch = false;
+    for (const auto& ta : activeTouchActions_) {
+        if (ta.dualMode) {
+            hasDualTouch = true;
+            break;
+        }
+    }
+    if (down) {
+        dualTouchTriggerActive_ = hasDualTouch;
+    } else if (!dualTouchTriggerActive_) {
+        hasDualTouch = false;
+    }
+
     bool twoPlayer = level_.twoPlayerMode;
-    if (isPlayer1 || !twoPlayer) {
+    if (isPlayer1 || (!hasDualTouch && !twoPlayer)) {
         if (down) player_.pushButton(button);
         else      player_.releaseButton(button);
     }
 
-    if (isDualMode_ && (!isPlayer1 || !twoPlayer)) {
+    if (!dualTouchTriggerActive_ && isDualMode_ && (!isPlayer1 || !twoPlayer)) {
         if (down) player2_.pushButton(button);
         else      player2_.releaseButton(button);
+    }
+
+    // Dispatch Touch Trigger actions (GJEffectManager::playerButton, 0x14036c910)
+    if (!player_.isDead && !activeTouchActions_.empty()) {
+        auto actionsCopy = activeTouchActions_;
+        for (const auto& ta : actionsCopy) {
+            if (ta.dualMode && isPlayer1) {
+                continue;
+            }
+            if (ta.playerMode == 1 && !isPlayer1) continue;
+            if (ta.playerMode == 2 && isPlayer1) continue;
+            if (!down && !ta.holdMode) continue;
+
+            bool activate = false;
+            if (!ta.holdMode || ta.toggleMode == 0) {
+                if (ta.toggleMode == 0) {
+                    // Toggle current group state (currently disabled -> enable; enabled -> disable)
+                    activate = (toggledOffGroups_.count(ta.targetGroupId) != 0);
+                } else {
+                    activate = (ta.toggleMode == 1);
+                }
+            } else {
+                activate = (ta.toggleMode == 1) ? down : !down;
+            }
+            toggleGroupTriggered(ta.targetGroupId, activate);
+        }
     }
 }
 
@@ -501,6 +592,64 @@ void Simulation::applyGroupRotate(int targetGroupId, int centerGroupId, float de
     }
 }
 
+void Simulation::applyGroupScale(int targetGroupId, int centerGroupId, float ratioX, float ratioY,
+                                 bool onlyMove, bool relativeRotation) {
+    if (targetGroupId <= 0) {
+        return;
+    }
+    if (std::abs(ratioX - 1.0f) < 1e-6f && std::abs(ratioY - 1.0f) < 1e-6f) {
+        return;
+    }
+    auto tIt = groupObjects_.find(targetGroupId);
+    if (tIt == groupObjects_.end()) {
+        return;
+    }
+
+    const GameObject* centerObj = nullptr;
+    if (centerGroupId > 0) {
+        auto cIt = groupObjects_.find(centerGroupId);
+        if (cIt != groupObjects_.end() && !cIt->second.empty()) {
+            centerObj = &objects_[cIt->second.front()];
+        }
+    }
+
+    constexpr float kDegToRad = 0.017453292519943295f;
+    float centerRad = (centerObj && relativeRotation) ? (-centerObj->rotationDeg * kDegToRad) : 0.0f;
+    float cosR = std::cos(centerRad);
+    float sinR = std::sin(centerRad);
+
+    for (size_t idx : tIt->second) {
+        auto& obj = objects_[idx];
+        if (centerObj != nullptr && obj.id != centerObj->id) {
+            float rx = obj.position.x - centerObj->position.x;
+            float ry = obj.position.y - centerObj->position.y;
+            if (relativeRotation && std::abs(centerRad) > 1e-6f) {
+                // Transform into center's local frame, scale, transform back
+                float lx = rx * cosR + ry * sinR;
+                float ly = -rx * sinR + ry * cosR;
+                lx *= ratioX;
+                ly *= ratioY;
+                rx = lx * cosR - ly * sinR;
+                ry = lx * sinR + ly * cosR;
+            } else {
+                rx *= ratioX;
+                ry *= ratioY;
+            }
+            obj.position.x = centerObj->position.x + rx;
+            obj.position.y = centerObj->position.y + ry;
+            dirtyLastPosIndices_.push_back(idx);
+        }
+
+        if (!onlyMove) {
+            obj.width *= std::abs(ratioX);
+            obj.height *= std::abs(ratioY);
+            if (obj.objectRadius > 0.0f) {
+                obj.objectRadius *= std::max(std::abs(ratioX), std::abs(ratioY));
+            }
+        }
+    }
+}
+
 void Simulation::activateTrigger(const GameObject& trigger) {
     if (trigger.isDisabled()) {
         return;
@@ -518,11 +667,29 @@ void Simulation::activateTrigger(const GameObject& trigger) {
         case ObjectType::RotateTrigger:
             triggerRotateCommand(trigger);
             break;
+        case ObjectType::FollowTrigger:
+            triggerFollowCommand(trigger);
+            break;
+        case ObjectType::TouchTrigger:
+            triggerTouchCommand(trigger);
+            break;
         case ObjectType::StopTrigger:
             triggerStopCommand(trigger);
             break;
         case ObjectType::FollowPlayerYTrigger:
             triggerFollowPlayerYCommand(trigger);
+            break;
+        case ObjectType::CollisionTrigger:
+            triggerCollisionCommand(trigger);
+            break;
+        case ObjectType::InstantCollisionTrigger:
+            triggerInstantCollisionCommand(trigger);
+            break;
+        case ObjectType::GravityTrigger:
+            triggerGravityCommand(trigger);
+            break;
+        case ObjectType::ScaleTrigger:
+            triggerScaleCommand(trigger);
             break;
         case ObjectType::TimeWarpTrigger:
             timeWarp_ = std::clamp(trigger.timeWarpTrigger.timeMod, 0.1f, 2.0f);
@@ -538,19 +705,36 @@ void Simulation::activateTrigger(const GameObject& trigger) {
     }
 }
 
-void Simulation::triggerToggleCommand(const GameObject& trigger) {
-    const auto& tt = trigger.toggleTrigger;
-    if (tt.targetGroupId <= 0) {
+void Simulation::toggleGroup(int groupId, bool activate) {
+    if (groupId <= 0) {
         return;
     }
-    auto it = groupObjects_.find(tt.targetGroupId);
+    if (activate) {
+        toggledOffGroups_.erase(groupId);
+    } else {
+        toggledOffGroups_.insert(groupId);
+    }
+    auto it = groupObjects_.find(groupId);
     if (it == groupObjects_.end()) {
         return;
     }
-    bool disable = !tt.activateGroup;
+    bool disable = !activate;
     for (size_t idx : it->second) {
         objects_[idx].isToggledOff = disable;
     }
+}
+
+void Simulation::toggleGroupTriggered(int groupId, bool activate) {
+    // Exact implementation of GJBaseGameLayer::toggleGroupTriggered (0x14032b7f0)
+    toggleGroup(groupId, activate);
+    if (activate) {
+        executeSpawnGroup(groupId, 0);
+    }
+}
+
+void Simulation::triggerToggleCommand(const GameObject& trigger) {
+    const auto& tt = trigger.toggleTrigger;
+    toggleGroup(tt.targetGroupId, tt.activateGroup);
 }
 
 void Simulation::triggerSpawnCommand(const GameObject& trigger) {
@@ -644,11 +828,321 @@ void Simulation::triggerStopCommand(const GameObject& trigger) {
                        [&](const ActiveFollowPlayerYAction& a) { return hasGroup(a.sourceGroups); }),
         activeFollowPlayerY_.end()
     );
+    activeFollows_.erase(
+        std::remove_if(activeFollows_.begin(), activeFollows_.end(),
+                       [&](const ActiveFollowAction& a) { return hasGroup(a.sourceGroups); }),
+        activeFollows_.end()
+    );
+    activeTouchActions_.erase(
+        std::remove_if(activeTouchActions_.begin(), activeTouchActions_.end(),
+                       [&](const ActiveTouchAction& a) { return hasGroup(a.sourceGroups); }),
+        activeTouchActions_.end()
+    );
+    activeCollisionWatchers_.erase(
+        std::remove_if(activeCollisionWatchers_.begin(), activeCollisionWatchers_.end(),
+                       [&](const ActiveCollisionWatcher& a) { return hasGroup(a.sourceGroups); }),
+        activeCollisionWatchers_.end()
+    );
+    activeScales_.erase(
+        std::remove_if(activeScales_.begin(), activeScales_.end(),
+                       [&](const ActiveScaleAction& a) { return hasGroup(a.sourceGroups); }),
+        activeScales_.end()
+    );
     pendingSpawns_.erase(
         std::remove_if(pendingSpawns_.begin(), pendingSpawns_.end(),
                        [&](const PendingSpawnAction& s) { return hasGroup(s.sourceGroups); }),
         pendingSpawns_.end()
     );
+}
+
+void Simulation::triggerFollowCommand(const GameObject& trigger) {
+    const auto& ft = trigger.followTrigger;
+    if (ft.targetGroupId <= 0 || ft.centerGroupId <= 0 || ft.duration <= 0.0f) {
+        return;
+    }
+    ActiveFollowAction act;
+    act.targetGroupId = ft.targetGroupId;
+    act.centerGroupId = ft.centerGroupId;
+    act.duration = ft.duration;
+    act.xMod = ft.xMod;
+    act.yMod = ft.yMod;
+    act.sourceGroups = trigger.groups;
+    if (auto it = groupObjects_.find(ft.centerGroupId); it != groupObjects_.end() && !it->second.empty()) {
+        const auto& leader = objects_[it->second.front()];
+        act.prevCenterX = leader.position.x;
+        act.prevCenterY = leader.position.y;
+        act.hasPrev = true;
+    }
+    activeFollows_.push_back(std::move(act));
+}
+
+void Simulation::triggerTouchCommand(const GameObject& trigger) {
+    const auto& tt = trigger.touchTrigger;
+    if (tt.targetGroupId <= 0) {
+        return;
+    }
+    ActiveTouchAction act;
+    act.targetGroupId = tt.targetGroupId;
+    act.holdMode = tt.holdMode;
+    act.toggleMode = tt.toggleMode;
+    act.dualMode = tt.dualMode;
+    act.playerMode = tt.playerMode;
+    act.sourceGroups = trigger.groups;
+    activeTouchActions_.push_back(std::move(act));
+}
+
+void Simulation::triggerCollisionCommand(const GameObject& trigger) {
+    const auto& cd = trigger.collision;
+    if (cd.targetGroupId <= 0) {
+        return;
+    }
+    ActiveCollisionWatcher w;
+    w.targetGroupId = cd.targetGroupId;
+    w.blockAId = cd.blockAId;
+    w.blockBId = cd.blockBId;
+    w.activateGroup = cd.activateGroup;
+    w.triggerOnExit = cd.triggerOnExit;
+    w.targetPlayer1 = cd.targetPlayer1;
+    w.targetPlayer2 = cd.targetPlayer2;
+    w.wasColliding = checkBlockCollisionPair(w.blockAId, w.blockBId, w.targetPlayer1, w.targetPlayer2);
+    w.sourceGroups = trigger.groups;
+    activeCollisionWatchers_.push_back(std::move(w));
+}
+
+void Simulation::triggerInstantCollisionCommand(const GameObject& trigger) {
+    const auto& cd = trigger.collision;
+    bool hit = checkBlockCollisionPair(cd.blockAId, cd.blockBId, cd.targetPlayer1, cd.targetPlayer2);
+    int targetGroup = hit ? cd.targetGroupId : cd.falseGroupId;
+    if (targetGroup > 0) {
+        toggleGroupTriggered(targetGroup, cd.activateGroup);
+    }
+}
+
+void Simulation::triggerGravityCommand(const GameObject& trigger) {
+    // Exact implementation of EffectGameObject::triggerObject case 0x812 (2066)
+    const auto& gt = trigger.gravityTrigger;
+    if (!gt.targetPlayer2) {
+        player_.gravityMod = gt.gravityValue;
+    }
+    if (!gt.targetPlayer1) {
+        player2_.gravityMod = gt.gravityValue;
+    }
+}
+
+void Simulation::triggerScaleCommand(const GameObject& trigger) {
+    // Exact implementation of GJBaseGameLayer::triggerTransformCommand (0x140327220)
+    const auto& sc = trigger.scaleTrigger;
+    if (sc.targetGroupId <= 0) {
+        return;
+    }
+    double sx = (sc.scaleX == 0.0f) ? 1.0 : static_cast<double>(sc.scaleX);
+    double sy = (sc.scaleY == 0.0f) ? 1.0 : static_cast<double>(sc.scaleY);
+    if (sc.divideX) sx = 1.0 / sx;
+    if (sc.divideY) sy = 1.0 / sy;
+
+    if (sc.duration <= 0.0f) {
+        applyGroupScale(sc.targetGroupId, sc.centerGroupId,
+                        static_cast<float>(sx), static_cast<float>(sy),
+                        sc.onlyMove, sc.relativeRotation);
+        return;
+    }
+
+    ActiveScaleAction act;
+    act.targetGroupId = sc.targetGroupId;
+    act.centerGroupId = sc.centerGroupId;
+    act.targetScaleX = static_cast<float>(sx);
+    act.targetScaleY = static_cast<float>(sy);
+    act.duration = sc.duration;
+    act.easing = sc.easing;
+    act.easingRate = sc.easingRate;
+    act.onlyMove = sc.onlyMove;
+    act.relativeRotation = sc.relativeRotation;
+    act.sourceGroups = trigger.groups;
+    activeScales_.push_back(std::move(act));
+}
+
+bool Simulation::collisionObjectsOverlap(const GameObject& a, const GameObject& b) const {
+    if (a.isDisabled() || b.isDisabled() || a.id == b.id) {
+        return false;
+    }
+    Rect ra = a.broadphaseRect();
+    Rect rb = b.broadphaseRect();
+    if (!ra.intersects(rb)) {
+        return false;
+    }
+    if (a.useOrientedBox || b.useOrientedBox) {
+        return a.orientedBox().overlaps(b.orientedBox());
+    }
+    return true;
+}
+
+bool Simulation::checkBlockCollisionPair(int blockAId, int blockBId, bool targetP1, bool targetP2) const {
+    auto itB = collisionBlockIds_.find(blockBId);
+    if (itB == collisionBlockIds_.end() || itB->second.empty()) {
+        return false;
+    }
+
+    auto playerHitsB = [&](const Player& p) -> bool {
+        Rect pr = p.outerRect();
+        OBB2D pObb = p.orientedBox();
+        for (size_t idxB : itB->second) {
+            const auto& ob = objects_[idxB];
+            if (ob.isDisabled()) continue;
+            if (!pr.intersects(ob.broadphaseRect())) continue;
+            if (ob.useOrientedBox) {
+                if (pObb.overlaps(ob.orientedBox())) return true;
+            } else {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (targetP1 && playerHitsB(player_)) {
+        return true;
+    }
+    if (targetP2 && isDualMode_ && playerHitsB(player2_)) {
+        return true;
+    }
+    if (targetP1 || targetP2) {
+        return false;
+    }
+
+    auto itA = collisionBlockIds_.find(blockAId);
+    if (itA == collisionBlockIds_.end() || itA->second.empty()) {
+        return false;
+    }
+    for (size_t idxA : itA->second) {
+        const auto& oa = objects_[idxA];
+        if (oa.isDisabled()) continue;
+        for (size_t idxB : itB->second) {
+            const auto& ob = objects_[idxB];
+            if (ob.isDisabled()) continue;
+            if (!oa.collision.isDynamicBlock && !ob.collision.isDynamicBlock) {
+                continue;
+            }
+            if (collisionObjectsOverlap(oa, ob)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void Simulation::updateCollisionBlocks() {
+    if (activeCollisionWatchers_.empty()) {
+        return;
+    }
+    // Snapshot count so newly spawned watchers don't double-fire mid-loop
+    size_t n = activeCollisionWatchers_.size();
+    std::vector<std::pair<int, bool>> toFire;
+    for (size_t i = 0; i < n; ++i) {
+        auto& w = activeCollisionWatchers_[i];
+        bool nowColliding = checkBlockCollisionPair(w.blockAId, w.blockBId, w.targetPlayer1, w.targetPlayer2);
+        if (!w.triggerOnExit && !w.wasColliding && nowColliding) {
+            toFire.emplace_back(w.targetGroupId, w.activateGroup);
+        } else if (w.triggerOnExit && w.wasColliding && !nowColliding) {
+            toFire.emplace_back(w.targetGroupId, w.activateGroup);
+        }
+        w.wasColliding = nowColliding;
+    }
+    for (const auto& [gid, act] : toFire) {
+        toggleGroupTriggered(gid, act);
+    }
+}
+
+void Simulation::teleportPlayer(Player& p, const GameObject& portal) {
+    // Exact implementation of GJBaseGameLayer::teleportPlayer (0x140315f20)
+    const auto& tp = portal.teleport;
+    const GameObject* targetObj = nullptr;
+    if (tp.targetGroupId > 0) {
+        auto it = groupObjects_.find(tp.targetGroupId);
+        if (it != groupObjects_.end() && !it->second.empty()) {
+            targetObj = &objects_[it->second.front()];
+        }
+    }
+
+    Vec2 dest = p.position;
+    bool moved = false;
+    if (portal.gdObjectId == 747 && targetObj == nullptr) {
+        // Classic blue->orange teleport portal: keeps X, teleports Y to portal.y + yOffset
+        dest = {p.position.x, portal.position.y + tp.yOffset};
+        moved = true;
+    } else if (targetObj != nullptr) {
+        dest = targetObj->position;
+        moved = true;
+    }
+
+    if (moved) {
+        if (tp.saveOffset) {
+            dest.x -= (portal.position.x - p.position.x);
+            dest.y -= (portal.position.y - p.position.y);
+        }
+        if (tp.ignoreX) dest.x = p.position.x;
+        if (tp.ignoreY) dest.y = p.position.y;
+        p.position = dest;
+        p.touchingGround = false;
+        p.isOnGround = false;
+    }
+
+    // Gravity mode: 1=normal, 2=upsideDown, 3=toggle
+    if (tp.gravityMode == 1) {
+        flipGravityLinked(p, false);
+    } else if (tp.gravityMode == 2) {
+        flipGravityLinked(p, true);
+    } else if (tp.gravityMode == 3) {
+        flipGravityLinked(p, !p.isUpsideDown);
+    }
+
+    // Exit direction angle (degrees, CCW math angle from +X)
+    float exitDeg = 0.0f;
+    if (targetObj != nullptr) {
+        bool isPortalTarget = (targetObj->gdObjectId == 38 || targetObj->gdObjectId == 747 ||
+                               targetObj->gdObjectId == 749 || targetObj->gdObjectId == 2064 ||
+                               targetObj->gdObjectId == 2902);
+        float base = isPortalTarget ? 180.0f : 90.0f;
+        exitDeg = (base - targetObj->rotationDeg) + (targetObj->flipX ? 180.0f : 0.0f);
+    } else {
+        exitDeg = (portal.flipX ? 180.0f : 0.0f) - portal.rotationDeg;
+    }
+
+    constexpr float kDegToRad = 0.017453292519943295f;
+    if (tp.redirectForceEnabled) {
+        p.redirectPlayerForce(exitDeg, tp.redirectForceMod, tp.redirectForceMin, tp.redirectForceMax);
+    } else if (tp.staticForceEnabled) {
+        if (tp.staticForce == 0.0f && !tp.staticForceAdditive) {
+            p.isAccelerating = false;
+            p.yVelocity = 0.0;
+            if (p.isPlatformer) {
+                p.platformerXVelocity = 0.0;
+                p.affectedByForces = false;
+            }
+        } else {
+            float rad = exitDeg * kDegToRad;
+            double fx = static_cast<double>(std::cos(rad) * tp.staticForce);
+            double fy = static_cast<double>(std::sin(rad) * tp.staticForce);
+            p.isAccelerating = true;
+            p.yVelocity = tp.staticForceAdditive ? (p.yVelocity + fy) : fy;
+            if (p.isPlatformer) {
+                p.platformerXVelocity = tp.staticForceAdditive ? (p.platformerXVelocity + fx) : fx;
+                p.affectedByForces = true;
+            }
+        }
+    }
+
+    if (p.isDashing && tp.redirectDash) {
+        float rad = exitDeg * kDegToRad;
+        float mag = static_cast<float>(std::sqrt(p.dashX * p.dashX + p.dashY * p.dashY));
+        if (mag < 1e-6f) mag = 1.0f;
+        p.dashX = static_cast<double>(std::cos(rad) * mag);
+        p.dashY = static_cast<double>(std::sin(rad) * mag);
+        p.dashAngle = static_cast<double>(exitDeg);
+        if (p.dashX < 0.0) {
+            p.isGoingLeft = true;
+        } else if (p.dashX > 0.0) {
+            p.isGoingLeft = false;
+        }
+    }
 }
 
 void Simulation::triggerFollowPlayerYCommand(const GameObject& trigger) {
@@ -831,6 +1325,72 @@ void Simulation::processTriggers(double stepDt) {
         std::remove_if(activeFollowPlayerY_.begin(), activeFollowPlayerY_.end(),
                        [](const ActiveFollowPlayerYAction& a) { return a.finished; }),
         activeFollowPlayerY_.end()
+    );
+
+    // Advance Scale (Transform) actions (GJBaseGameLayer::processTransformActions, 0x140335280)
+    for (auto& act : activeScales_) {
+        if (act.finished) {
+            continue;
+        }
+        act.elapsed += stepDt;
+        double progress = (act.duration > 0.0f)
+            ? std::min(1.0, act.elapsed / static_cast<double>(act.duration))
+            : 1.0;
+        double eased = evaluateEase(progress, act.easing, act.easingRate);
+        double curSX = 1.0 + (static_cast<double>(act.targetScaleX) - 1.0) * eased;
+        double curSY = 1.0 + (static_cast<double>(act.targetScaleY) - 1.0) * eased;
+        if (std::abs(curSX) < 1e-4) curSX = (curSX < 0.0) ? -1e-4 : 1e-4;
+        if (std::abs(curSY) < 1e-4) curSY = (curSY < 0.0) ? -1e-4 : 1e-4;
+        float ratioX = static_cast<float>(curSX / act.prevScaleX);
+        float ratioY = static_cast<float>(curSY / act.prevScaleY);
+        act.prevScaleX = curSX;
+        act.prevScaleY = curSY;
+        applyGroupScale(act.targetGroupId, act.centerGroupId, ratioX, ratioY,
+                        act.onlyMove, act.relativeRotation);
+        if (progress >= 1.0) {
+            act.finished = true;
+        }
+    }
+
+    activeScales_.erase(
+        std::remove_if(activeScales_.begin(), activeScales_.end(),
+                       [](const ActiveScaleAction& a) { return a.finished; }),
+        activeScales_.end()
+    );
+
+    // Advance Follow actions AFTER Move/Rotate/FollowPlayerY/Scale so leader deltas are captured this tick
+    // (GJBaseGameLayer::processFollowActions, 0x140339100)
+    for (auto& act : activeFollows_) {
+        if (act.finished) {
+            continue;
+        }
+        act.elapsed += stepDt;
+        auto cIt = groupObjects_.find(act.centerGroupId);
+        if (cIt != groupObjects_.end() && !cIt->second.empty()) {
+            const auto& leader = objects_[cIt->second.front()];
+            if (!act.hasPrev) {
+                act.prevCenterX = leader.position.x;
+                act.prevCenterY = leader.position.y;
+                act.hasPrev = true;
+            } else {
+                float dx = (leader.position.x - act.prevCenterX) * act.xMod;
+                float dy = (leader.position.y - act.prevCenterY) * act.yMod;
+                act.prevCenterX = leader.position.x;
+                act.prevCenterY = leader.position.y;
+                if (dx != 0.0f || dy != 0.0f) {
+                    applyGroupMove(act.targetGroupId, dx, dy);
+                }
+            }
+        }
+        if (act.elapsed >= static_cast<double>(act.duration)) {
+            act.finished = true;
+        }
+    }
+
+    activeFollows_.erase(
+        std::remove_if(activeFollows_.begin(), activeFollows_.end(),
+                       [](const ActiveFollowAction& a) { return a.finished; }),
+        activeFollows_.end()
     );
 
     // 3) Advance delayed Spawn triggers
@@ -1052,6 +1612,13 @@ void Simulation::playerTouchedRing(Player& p, const GameObject& orb) {
                 triggerToggleCommand(*co);
             }
         }
+        if (!p.pendingTeleportOrbs.empty()) {
+            auto tpOrbs = std::move(p.pendingTeleportOrbs);
+            p.pendingTeleportOrbs.clear();
+            for (const GameObject* to : tpOrbs) {
+                teleportPlayer(p, *to);
+            }
+        }
     }
 }
 
@@ -1097,12 +1664,24 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
             case ObjectType::ToggleTrigger:
             case ObjectType::SpawnTrigger:
             case ObjectType::RotateTrigger:
+            case ObjectType::FollowTrigger:
+            case ObjectType::TouchTrigger:
             case ObjectType::StopTrigger:
             case ObjectType::FollowPlayerYTrigger:
+            case ObjectType::CollisionTrigger:
+            case ObjectType::InstantCollisionTrigger:
+            case ObjectType::GravityTrigger:
+            case ObjectType::ScaleTrigger:
             case ObjectType::ReverseTrigger:
             case ObjectType::TimeWarpTrigger:
                 if (!obj.multiActivate) p.activatedObjects.insert(obj.id);
                 activateTrigger(obj);
+                break;
+
+            case ObjectType::TeleportPortal:
+                if (!obj.multiActivate) p.activatedObjects.insert(obj.id);
+                teleportPlayer(p, obj);
+                pRect = p.outerRect();
                 break;
 
             case ObjectType::Slope:
@@ -1134,6 +1713,7 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
             case ObjectType::GravityDashRing:
             case ObjectType::SpiderOrb:
             case ObjectType::CustomRing:
+            case ObjectType::TeleportOrb:
                 playerTouchedRing(p, obj);
                 if (p.pendingDualGravitySync) {
                     p.pendingDualGravitySync = false;
@@ -1145,6 +1725,7 @@ void Simulation::collisionCheckCandidates(Player& p, float physDt) {
                     p.spiderTeleport(objects_, spMin, spMax);
                     pRect = p.outerRect();
                 }
+                pRect = p.outerRect();
                 break;
 
             case ObjectType::InverseGravityPortal:
@@ -1339,6 +1920,7 @@ bool Simulation::checkCollisions(Player& p, float physDt) {
     }
 
     // 1) Gather spatial-grid + dynamic candidates and process non-solids (slopes, pads, orbs, portals)
+    float preX = p.position.x;
     float preY = p.position.y;
     gatherNearbyObjects(p.outerRect(), nearbyScratch_);
     collisionCheckCandidates(p, physDt);
@@ -1346,19 +1928,12 @@ bool Simulation::checkCollisions(Player& p, float physDt) {
         return true;
     }
 
-    // If a Spider pad/orb teleported the player to a distant Y, refresh nearby solids/hazards at destination
-    if (std::abs(p.position.y - preY) > 16.0f) {
+    // If a Spider pad/orb or Teleport portal/orb moved the player, also check portals/slopes/solids/hazards at destination
+    if (std::abs(p.position.x - preX) > 16.0f || std::abs(p.position.y - preY) > 16.0f) {
         gatherNearbyObjects(p.outerRect(), nearbyScratch_);
-        solidScratch_.clear();
-        hazardScratch_.clear();
-        for (size_t idx : nearbyScratch_) {
-            const auto& obj = objects_[idx];
-            if (obj.isDisabled()) continue;
-            if (obj.type == ObjectType::Solid || obj.type == ObjectType::Breakable) {
-                solidScratch_.push_back(idx);
-            } else if (obj.type == ObjectType::Hazard) {
-                hazardScratch_.push_back(idx);
-            }
+        collisionCheckCandidates(p, physDt);
+        if (p.isDead) {
+            return true;
         }
     }
 
@@ -1402,6 +1977,13 @@ void Simulation::stepTick() {
             p.pendingCustomRings.clear();
             for (const GameObject* co : customOrbs) {
                 triggerToggleCommand(*co);
+            }
+        }
+        if (!p.pendingTeleportOrbs.empty()) {
+            auto tpOrbs = std::move(p.pendingTeleportOrbs);
+            p.pendingTeleportOrbs.clear();
+            for (const GameObject* to : tpOrbs) {
+                teleportPlayer(p, *to);
             }
         }
         if (p.pendingSpiderTeleport) {
@@ -1461,8 +2043,9 @@ void Simulation::stepTick() {
         }
     }
 
-    // 6) Player rotation update & lastPlayerPos snapshot (GJBaseGameLayer::update lines 533-550)
+    // 6) Collision Blocks check & player rotation update (GJBaseGameLayer::update)
     if (!playerDied_) {
+        updateCollisionBlocks();
         player_.updateRotation(static_cast<float>(physDt));
         if (isDualMode_) {
             player2_.updateRotation(static_cast<float>(physDt));
@@ -1570,20 +2153,26 @@ SimulationState Simulation::captureState() const {
     st.activeMoves = activeMoves_;
     st.activeRotates = activeRotates_;
     st.activeFollowPlayerY = activeFollowPlayerY_;
+    st.activeFollows = activeFollows_;
+    st.activeTouchActions = activeTouchActions_;
+    st.activeCollisionWatchers = activeCollisionWatchers_;
+    st.activeScales = activeScales_;
     st.pendingSpawns = pendingSpawns_;
     st.triggeredIds = triggeredIds_;
+    st.toggledOffGroups = toggledOffGroups_;
+    st.dualTouchTriggerActive = dualTouchTriggerActive_;
 
     st.dynamicObjects.reserve(dynamicIndices_.size() + movableTriggerIndices_.size());
     for (size_t idx : dynamicIndices_) {
         const auto& o = objects_[idx];
         st.dynamicObjects.push_back(DynamicObjectState{
-            idx, o.position, o.lastPosition, o.rotationDeg, o.useOrientedBox
+            idx, o.position, o.lastPosition, o.width, o.height, o.objectRadius, o.rotationDeg, o.useOrientedBox
         });
     }
     for (size_t idx : movableTriggerIndices_) {
         const auto& o = objects_[idx];
         st.dynamicObjects.push_back(DynamicObjectState{
-            idx, o.position, o.lastPosition, o.rotationDeg, o.useOrientedBox
+            idx, o.position, o.lastPosition, o.width, o.height, o.objectRadius, o.rotationDeg, o.useOrientedBox
         });
     }
     st.dirtyLastPosIndices = dirtyLastPosIndices_;
@@ -1636,14 +2225,23 @@ void Simulation::restoreState(const SimulationState& st) {
     activeMoves_ = st.activeMoves;
     activeRotates_ = st.activeRotates;
     activeFollowPlayerY_ = st.activeFollowPlayerY;
+    activeFollows_ = st.activeFollows;
+    activeTouchActions_ = st.activeTouchActions;
+    activeCollisionWatchers_ = st.activeCollisionWatchers;
+    activeScales_ = st.activeScales;
     pendingSpawns_ = st.pendingSpawns;
     triggeredIds_ = st.triggeredIds;
+    toggledOffGroups_ = st.toggledOffGroups;
+    dualTouchTriggerActive_ = st.dualTouchTriggerActive;
     dirtyLastPosIndices_ = st.dirtyLastPosIndices;
 
     for (const auto& d : st.dynamicObjects) {
         auto& o = objects_[d.index];
         o.position = d.position;
         o.lastPosition = d.lastPosition;
+        o.width = d.width;
+        o.height = d.height;
+        o.objectRadius = d.objectRadius;
         o.rotationDeg = d.rotationDeg;
         o.useOrientedBox = d.useOrientedBox;
     }

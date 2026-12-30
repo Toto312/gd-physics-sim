@@ -71,6 +71,7 @@ struct Player {
     bool statePreJump = false;       // m_statePreJump
     bool touchedRing = false;        // m_touchedRing
     bool touchedCustomRing = false;  // m_touchedCustomRing (CustomRing / ToggleOrb 1594)
+    bool touchedTeleportOrb = false; // m_touchedGravityPortal (TeleportOrb 3027)
     bool ringJumpedSincePress = false;
     bool touchedPad = false;         // m_touchedPad
     bool isOnGround = true;          // m_isOnGround
@@ -79,7 +80,10 @@ struct Player {
     bool isRising = false;           // m_isRising
     bool isAccelerating = false;     // m_isAccelerating
     bool hasStartedFalling = false;  // m_hasStartedFalling
-    bool fixGravityBug = false;      // m_fixGravityBug
+    bool fixGravityBug = false;      // m_fixGravityBug (kA32)
+    bool fixRobotJump = false;       // m_fixRobotJump (kA34)
+    bool decreaseBoostSlide = false; // m_decreaseBoostSlide (kA45)
+    bool enablePlayerSqueeze = false;// m_enablePlayerSqueeze (kA31)
     bool isInDual = false;           // m_unkA99 (affects playerIsFallingBugged, 0x1404f86d0)
     double accelerationOrSpeed = 0.0; // Robot jump hold timer
 
@@ -91,11 +95,12 @@ struct Player {
     double dashX = 0.0;
     double dashY = 0.0;
 
-    // Spider teleport, dual-gravity sync & custom orb request state
+    // Spider teleport, dual-gravity sync, custom orb & teleport orb request state
     bool pendingSpiderTeleport = false;
     bool pendingDualGravitySync = false; // Set on GravityRing/GreenRing/GravityDashRing -> GJBaseGameLayer::flipGravity
     double lastSpiderFlipTime = 0.0;
     std::vector<const GameObject*> pendingCustomRings;
+    std::vector<const GameObject*> pendingTeleportOrbs;
 
     // Orb touch state (reset/refreshed per tick)
     std::vector<const GameObject*> touchingRings;
@@ -207,10 +212,11 @@ struct Player {
     void updateRotationTo(float physDt, float targetDeg);
     void updateShipRotation(float physDt);
 
-    // Pads, orbs, dash & spider (0x1404fdae0, 0x1404fdc90, 0x1404f6f50, 0x1404f3b20, 0x1404f4850, 0x1404f25f0)
+    // Pads, orbs, dash, teleport & spider (0x1404fdae0, 0x1404fdc90, 0x1404f6f50, 0x1404f3b20, 0x1404f4850, 0x1404fe0a0, 0x1404f25f0)
     void propellPlayer(float bumpMod);
     void bumpPlayer(float bumpMod, ObjectType padType, const GameObject* obj = nullptr);
     void boostPlayer(float velocity);
+    void redirectPlayerForce(float rotationDeg, float modifier, float minimum, float maximum);
     void ringJump(const GameObject& orb);
     void startDashing(const GameObject& orb);
     void stopDashing();

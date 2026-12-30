@@ -134,11 +134,13 @@ SIZE_OVERRIDES = {
     0x6c6: (41.0, 41.0), 0x6c7: (52.0, 53.0), 0x6c8: (39.0, 39.0),
     0x76f: (30.0, 14.0), 0x770: (30.0, 14.0), 0x771: (30.0, 14.0),
     0x773: (60.0, 30.0), 0x776: (15.0, 15.0), 0x777: (15.0, 8.0),
-    # 2.2 Swing portal & Spider orb/pad & Gravity toggle portal
+    # 2.2 Swing portal & Spider orb/pad & Gravity toggle portal & Teleport portal/orb
     1933: (34.0, 86.0),
+    2902: (25.0, 90.0),
     2926: (25.0, 75.0),
     3004: (30.0, 30.0),
     3005: (25.0, 6.0),
+    3027: (36.0, 36.0),
 }
 
 def base_size(oid):
@@ -211,10 +213,10 @@ ENHANCED_DECO = {
     0x392, 0x396, 0x397, 0x52f, 0x530, 0x630, 0x64f, 0x7dc, 0x80f, 0x810, 0x811, 0x815,
     # Background/enter/color triggers & non-physics EffectGameObjects
     0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21,
-    0x37, 0x38, 0x39, 0x3a, 0x3b, 0x69, 0x2e8, 0x2eb, 0x2ed, 899, 900, 0x393,
-    0x3ee, 0x3ef, 0x543, 0x5f0, 0x631, 0x633, 0x635, 0x63a, 0x63b, 0x63e,
-    0x64b, 0x64c, 0x64d, 0x64e, 0x650, 0x713, 0x714, 0x716, 0x717, 0x718, 0x719, 0x71a, 0x71b,
-    0x778, 0x779, 0x77a, 0x77b, 0x77c, 0x78b, 0x78c, 0x78e, 0x7df, 0x7e0, 0x80e, 0x812, 0x813, 0x814,
+    0x37, 0x38, 0x39, 0x3a, 0x3b, 0x69, 0x2e8, 899, 900, 0x393,
+    0x3ee, 0x3ef, 0x5f0, 0x631, 0x633, 0x635, 0x63a, 0x63e,
+    0x64b, 0x64c, 0x64d, 0x64e, 0x713, 0x714, 0x719, 0x71a, 0x71b,
+    0x778, 0x779, 0x77a, 0x77b, 0x77c, 0x78b, 0x78c, 0x78e, 0x7df, 0x7e0, 0x80e, 0x814,
 }
 # Also exclude all 2.2 triggers & non-physics IDs from isTrigger (0x14029f1e0) and createWithKey (0x1131..0x11bb, 0xb31..0xc31)
 NON_SOLID_RANGES = [
@@ -223,10 +225,23 @@ NON_SOLID_RANGES = [
     (0x1131, 0x11bb), # 4401..4539 2.2 collectibles / effects
 ]
 
-# Non-solid decorative IDs in case 153 (e.g. non-existent or pure decoration slots from GD 1.0..2.2)
-EXTRA_DECO_IDS = {
-    14, 42, 43, 142, 192, 194, 197, 215, 221, 902, 1516, 1518, 1519, 1539, 1540,
-    1552, 1553, 1557, 1591, 1593, 1614, 1752, 2065, 2629, 2630, 2694, 3000, 3482, 4300,
+# Non-solid decorative IDs in case 153:
+#   - 192 perspective-outline IDs marked m_objectType = Decoration (7) inside GameObject::setupCustomSprites (0x1402b7922)
+#   - Non-solid collectibles / particle / UI objects (34, 1329 User Coin, 3800 Particle) and pure deco slots
+SETUP_CUSTOM_SPRITES_DECO = (
+    set(range(506, 641))
+    | {902}
+    | set(range(943, 952))
+    | set(range(980, 989))
+    | set(range(1024, 1033))
+    | set(range(1063, 1072))
+    | {1529}
+    | set(range(1531, 1541))
+    | set(range(1552, 1561))
+)
+EXTRA_DECO_IDS = SETUP_CUSTOM_SPRITES_DECO | {
+    14, 34, 42, 43, 142, 192, 194, 197, 215, 221, 1329, 1516, 1518, 1519,
+    1591, 1593, 1614, 1752, 2065, 2629, 2630, 2694, 3000, 3482, 3800, 4300,
 }
 
 # Custom box X offset spikes from GameObject::customSetup (lines 94-108, 672)
@@ -251,6 +266,7 @@ SPEED_PORTALS = {
 SPECIAL_BLOCKS = {
     1755: "ObjectType::DBlock",
     1813: "ObjectType::JBlock",
+    1816: "ObjectType::CollisionBlock",
     1829: "ObjectType::SBlock",
     1859: "ObjectType::HBlock",
 }
@@ -261,8 +277,16 @@ TRIGGER_MAP = {
     1049: "ObjectType::ToggleTrigger",
     1268: "ObjectType::SpawnTrigger",
     1346: "ObjectType::RotateTrigger",
+    1347: "ObjectType::FollowTrigger",
+    1595: "ObjectType::TouchTrigger",
+    1616: "ObjectType::StopTrigger",
+    1814: "ObjectType::FollowPlayerYTrigger",
+    1815: "ObjectType::CollisionTrigger",
     1917: "ObjectType::ReverseTrigger",
     1935: "ObjectType::TimeWarpTrigger",
+    2066: "ObjectType::GravityTrigger",
+    2067: "ObjectType::ScaleTrigger",
+    3609: "ObjectType::InstantCollisionTrigger",
 }
 
 def compute_spec(oid):
@@ -272,9 +296,21 @@ def compute_spec(oid):
     if oid in TRIGGER_MAP:
         return (True, TRIGGER_MAP[oid], 30.0, 30.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
 
-    # Explicit special blocks (D/J/S/H)
+    # Explicit special blocks (D/J/S/H/CollisionBlock)
     if oid in SPECIAL_BLOCKS:
         return (True, SPECIAL_BLOCKS[oid], 30.0, 30.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
+
+    # Explicit Teleport Portals & Teleport Orb (747 classic blue, 749 classic orange exit, 2902 2.2 portal, 3027 2.2 orb)
+    if oid in (747, 2902):
+        return (True, "ObjectType::TeleportPortal", 25.0, 90.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
+    if oid == 749:
+        return (True, "ObjectType::TeleportExit", 25.0, 90.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
+    if oid == 3027:
+        return (True, "ObjectType::TeleportOrb", 36.0, 36.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
+
+    # Explicit Custom / Toggle Orb (1594)
+    if oid == 1594:
+        return (True, "ObjectType::CustomRing", 36.0, 36.0, 0.0, 0.0, "Speed::Normal", False, False, 0.0)
 
     # Explicit speed portals
     if oid in SPEED_PORTALS:

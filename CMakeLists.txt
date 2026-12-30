@@ -86,3 +86,7 @@ add_test(NAME triggers_22_and_object_table COMMAND test_triggers_22)
 add_executable(test_click_windows tests/test_click_windows.cpp)
 target_link_libraries(test_click_windows PRIVATE gd_sim)
 add_test(NAME click_windows_analyzer COMMAND test_click_windows)
+
+add_executable(test_advanced_mechanics tests/test_advanced_mechanics.cpp)
+target_link_libraries(test_advanced_mechanics PRIVATE gd_sim)
+add_test(NAME advanced_mechanics COMMAND test_advanced_mechanics)

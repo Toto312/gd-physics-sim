@@ -260,8 +260,41 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                 if (auto it = kv.find("kA11"); it != kv.end()) {
                     result.level.startUpsideDown = (parseInt(it->second, 0) != 0);
                 }
+                if (auto it = kv.find("kA20"); it != kv.end()) {
+                    result.level.reverseGameplay = (parseInt(it->second, 0) != 0);
+                }
                 if (auto it = kv.find("kA22"); it != kv.end()) {
                     result.level.isPlatformer = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA27"); it != kv.end()) {
+                    result.level.allowMultiRotation = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA31"); it != kv.end()) {
+                    result.level.enablePlayerSqueeze = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA32"); it != kv.end()) {
+                    result.level.fixGravityBug = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA33"); it != kv.end()) {
+                    result.level.fixNegativeScale = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA34"); it != kv.end()) {
+                    result.level.fixRobotJump = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA37"); it != kv.end()) {
+                    result.level.dynamicLevelHeight = (parseInt(it->second, 0) != 0);
+                }
+                // In LevelSettingsObject ctor, m_fixRadiusCollision defaults to false for pre-2.2 levels
+                result.level.fixRadiusCollision =
+                    kv.count("kA39") && (parseInt(kv["kA39"], 0) != 0);
+                if (auto it = kv.find("kA41"); it != kv.end()) {
+                    result.level.allowStaticRotate = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA45"); it != kv.end()) {
+                    result.level.decreaseBoostSlide = (parseInt(it->second, 0) != 0);
+                }
+                if (auto it = kv.find("kA49"); it != kv.end()) {
+                    result.level.startFreeMode = (parseInt(it->second, 0) != 0);
                 }
                 isHeader = false;
             } else {
@@ -283,6 +316,10 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         float scale = kv.count("32") ? parseFloat(kv["32"], 1.0f) : 1.0f;
                         float scaleX = kv.count("128") ? parseFloat(kv["128"], scale) : scale;
                         float scaleY = kv.count("129") ? parseFloat(kv["129"], scale) : scale;
+                        if (result.level.fixNegativeScale) {
+                            if (scaleX < 0.0f) flipX = !flipX;
+                            if (scaleY < 0.0f) flipY = !flipY;
+                        }
                         bool multi = kv.count("99") && parseInt(kv["99"], 0) != 0;
                         bool passable = kv.count("134") && parseInt(kv["134"], 0) != 0;
                         bool noTouch = kv.count("121") && parseInt(kv["121"], 0) != 0;
@@ -334,7 +371,13 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                         obj.objectRadius = spec.objectRadius * std::max(std::abs(scaleX), std::abs(scaleY));
                         obj.useOrientedBox = useOBB;
                         obj.portalSpeed = spec.portalSpeed;
-                        obj.facingDown = flipY || (rotSteps == 2);
+                        // Exact GameObject::isFacingDown: (|normRot| > 90°) XOR flipY (at ±90°, rot does not flip)
+                        {
+                            float normRot = std::fmod(rot, 360.0f);
+                            if (normRot > 180.0f) normRot -= 360.0f;
+                            if (normRot <= -180.0f) normRot += 360.0f;
+                            obj.facingDown = (std::abs(normRot) > 90.0f) != flipY;
+                        }
                         obj.freeModePortal = kv.count("111") && parseInt(kv["111"], 0) != 0;
 
                         // Parse dot-separated group IDs (GD key "57")
@@ -402,6 +445,78 @@ LoadedLevel loadLevelFromString(const std::string& data, const std::string& name
                             fy.maxSpeed      = kv.count("105") ? parseFloat(kv["105"], 0.0f) : 0.0f;
                         } else if (spec.type == ObjectType::TimeWarpTrigger) {
                             obj.timeWarpTrigger.timeMod = kv.count("120") ? parseFloat(kv["120"], 1.0f) : 1.0f;
+                        } else if (spec.type == ObjectType::TeleportPortal || spec.type == ObjectType::TeleportOrb) {
+                            auto& tp = obj.teleport;
+                            tp.targetGroupId        = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            tp.yOffset              = kv.count("54") ? parseFloat(kv["54"], 0.0f) : 0.0f;
+                            tp.teleportEase         = kv.count("55") && parseInt(kv["55"], 0) != 0;
+                            tp.staticForceEnabled   = kv.count("345") && parseInt(kv["345"], 0) != 0;
+                            tp.staticForce          = kv.count("346") ? parseFloat(kv["346"], 0.0f) : 0.0f;
+                            tp.staticForceAdditive  = kv.count("443") && parseInt(kv["443"], 0) != 0;
+                            tp.redirectForceEnabled = kv.count("347") && parseInt(kv["347"], 0) != 0;
+                            tp.redirectForceMin     = kv.count("348") ? parseFloat(kv["348"], 0.0f) : 0.0f;
+                            tp.redirectForceMax     = kv.count("349") ? parseFloat(kv["349"], 0.0f) : 0.0f;
+                            tp.redirectForceMod     = kv.count("350") ? parseFloat(kv["350"], 1.0f) : 1.0f;
+                            if (tp.redirectForceMod == 0.0f) tp.redirectForceMod = 1.0f;
+                            tp.saveOffset           = kv.count("351") && parseInt(kv["351"], 0) != 0;
+                            tp.ignoreX              = kv.count("352") && parseInt(kv["352"], 0) != 0;
+                            tp.ignoreY              = kv.count("353") && parseInt(kv["353"], 0) != 0;
+                            tp.gravityMode          = kv.count("354") ? parseInt(kv["354"], 0) : 0;
+                            tp.redirectDash         = kv.count("591") && parseInt(kv["591"], 0) != 0;
+                        } else if (spec.type == ObjectType::FollowTrigger) {
+                            auto& ft = obj.followTrigger;
+                            ft.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            ft.centerGroupId = kv.count("71") ? parseInt(kv["71"], 0) : 0;
+                            ft.duration      = kv.count("10") ? parseFloat(kv["10"], 0.5f) : 0.5f;
+                            ft.xMod          = kv.count("72") ? parseFloat(kv["72"], 0.0f) : 0.0f;
+                            ft.yMod          = kv.count("73") ? parseFloat(kv["73"], 0.0f) : 0.0f;
+                        } else if (spec.type == ObjectType::TouchTrigger) {
+                            auto& tt = obj.touchTrigger;
+                            tt.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            tt.holdMode      = kv.count("81") && parseInt(kv["81"], 0) != 0;
+                            tt.toggleMode    = kv.count("82") ? parseInt(kv["82"], 0) : 0;
+                            tt.dualMode      = kv.count("89") && parseInt(kv["89"], 0) != 0;
+                            tt.playerMode    = kv.count("198") ? parseInt(kv["198"], 0) : 0;
+                        } else if (spec.type == ObjectType::CollisionBlock) {
+                            obj.collision.blockAId       = kv.count("80") ? parseInt(kv["80"], 0) : 0;
+                            obj.collision.isDynamicBlock = kv.count("94") && parseInt(kv["94"], 0) != 0;
+                        } else if (spec.type == ObjectType::CollisionTrigger || spec.type == ObjectType::InstantCollisionTrigger) {
+                            auto& cd = obj.collision;
+                            cd.targetGroupId = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            cd.falseGroupId  = kv.count("71") ? parseInt(kv["71"], 0) : 0;
+                            cd.activateGroup = kv.count("56") && parseInt(kv["56"], 0) != 0;
+                            cd.blockAId      = kv.count("80") ? parseInt(kv["80"], 0) : 0;
+                            cd.blockBId      = kv.count("95") ? parseInt(kv["95"], 0) : 0;
+                            cd.triggerOnExit = kv.count("93") && parseInt(kv["93"], 0) != 0;
+                            cd.targetPlayer1 = kv.count("138") && parseInt(kv["138"], 0) != 0;
+                            cd.targetPlayer2 = kv.count("200") && parseInt(kv["200"], 0) != 0;
+                        } else if (spec.type == ObjectType::GravityTrigger) {
+                            auto& gt = obj.gravityTrigger;
+                            float gv = kv.count("148") ? parseFloat(kv["148"], 1.0f) : 1.0f;
+                            if (gv >= 0.0f) {
+                                gv = std::clamp(gv, 0.1f, 2.0f);
+                            } else {
+                                gv = std::clamp(gv, -2.0f, -0.1f);
+                            }
+                            gt.gravityValue  = gv;
+                            gt.targetPlayer1 = kv.count("138") && parseInt(kv["138"], 0) != 0;
+                            gt.targetPlayer2 = kv.count("200") && parseInt(kv["200"], 0) != 0;
+                        } else if (spec.type == ObjectType::ScaleTrigger) {
+                            auto& sc = obj.scaleTrigger;
+                            sc.targetGroupId    = kv.count("51") ? parseInt(kv["51"], 0) : 0;
+                            sc.centerGroupId    = kv.count("71") ? parseInt(kv["71"], 0) : 0;
+                            sc.duration         = kv.count("10") ? parseFloat(kv["10"], 0.5f) : 0.5f;
+                            sc.easing           = static_cast<EasingType>(kv.count("30") ? parseInt(kv["30"], 0) : 0);
+                            sc.easingRate       = kv.count("85") ? parseFloat(kv["85"], 2.0f) : 2.0f;
+                            sc.scaleX           = kv.count("150") ? parseFloat(kv["150"], 1.0f) : 1.0f;
+                            sc.scaleY           = kv.count("151") ? parseFloat(kv["151"], 1.0f) : 1.0f;
+                            if (sc.scaleX == 0.0f) sc.scaleX = 1.0f;
+                            if (sc.scaleY == 0.0f) sc.scaleY = 1.0f;
+                            sc.divideX          = kv.count("153") && parseInt(kv["153"], 0) != 0;
+                            sc.divideY          = kv.count("154") && parseInt(kv["154"], 0) != 0;
+                            sc.onlyMove         = kv.count("133") && parseInt(kv["133"], 0) != 0;
+                            sc.relativeRotation = kv.count("452") && parseInt(kv["452"], 0) != 0;
+                            sc.relativeScale    = kv.count("577") && parseInt(kv["577"], 0) != 0;
                         }
 
                         if (spec.isSlope) {

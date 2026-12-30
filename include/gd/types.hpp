@@ -88,7 +88,7 @@ enum class ObjectType : uint8_t {
     GravityPad,
     SpiderPad,
 
-    // Jump / Gravity / Drop / Dash / Spider Orbs (Rings)
+    // Jump / Gravity / Drop / Dash / Spider / Teleport Orbs (Rings)
     YellowJumpRing,
     PinkJumpRing,
     RedJumpRing,
@@ -98,9 +98,10 @@ enum class ObjectType : uint8_t {
     DashRing,
     GravityDashRing,
     SpiderOrb,
-    CustomRing, // 1594: Toggle / Trigger Orb
+    CustomRing,  // 1594: Toggle / Trigger Orb
+    TeleportOrb, // 3027: 2.2 Teleport Orb
 
-    // Gravity / Size / Speed / Dual Portals
+    // Gravity / Size / Speed / Dual / Teleport Portals
     NormalGravityPortal,
     InverseGravityPortal,
     GravityTogglePortal,
@@ -109,6 +110,8 @@ enum class ObjectType : uint8_t {
     SpeedPortal,
     DualPortal,
     SoloPortal,
+    TeleportPortal, // 747 (classic blue) & 2902 (2.2 teleport portal)
+    TeleportExit,   // 749 (classic orange exit marker)
 
     // Gamemode Portals
     CubePortal,
@@ -121,20 +124,27 @@ enum class ObjectType : uint8_t {
     SwingPortal,
 
     // Special gameplay modifier blocks (0x14031ce00)
-    DBlock, // 1755 (0x6db): Wave can slide on solid blocks
-    JBlock, // 1813 (0x715): Prevents buffered auto-jump after orb
-    SBlock, // 1829 (0x725): Stops active Dash orb
-    HBlock, // 1859 (0x743): Cube survives hitting head on ceiling
+    DBlock,         // 1755 (0x6db): Wave can slide on solid blocks
+    JBlock,         // 1813 (0x715): Prevents buffered auto-jump after orb
+    SBlock,         // 1829 (0x725): Stops active Dash orb
+    HBlock,         // 1859 (0x743): Cube survives hitting head on ceiling
+    CollisionBlock, // 1816 (0x718): Invisible collision detector block (Block ID)
 
     // Triggers
-    MoveTrigger,          // 901: Moves all objects in targetGroupId
-    ToggleTrigger,        // 1049: Enables/disables all objects in targetGroupId
-    SpawnTrigger,         // 1268: Triggers spawn-triggered triggers in targetGroupId after delay
-    RotateTrigger,        // 1346: Rotates objects in targetGroupId around centerGroupId
-    StopTrigger,          // 1616: Stops active triggers belonging to targetGroupId
-    FollowPlayerYTrigger, // 1814: Moves objects in targetGroupId toward player Y
-    ReverseTrigger,       // 1917: Reverses player horizontal travel direction
-    TimeWarpTrigger,      // 1935: Changes simulation timeWarp factor
+    MoveTrigger,             // 901: Moves all objects in targetGroupId
+    ToggleTrigger,           // 1049: Enables/disables all objects in targetGroupId
+    SpawnTrigger,            // 1268: Triggers spawn-triggered triggers in targetGroupId after delay
+    RotateTrigger,           // 1346: Rotates objects in targetGroupId around centerGroupId
+    FollowTrigger,           // 1347: Target group mirrors center group delta * (xMod, yMod)
+    TouchTrigger,            // 1595: Toggles/spawns target group on player jump/hold input
+    StopTrigger,             // 1616: Stops active triggers belonging to targetGroupId
+    FollowPlayerYTrigger,    // 1814: Moves objects in targetGroupId toward player Y
+    CollisionTrigger,        // 1815: Fires on CollisionBlock A/B (or player) enter/exit
+    ReverseTrigger,          // 1917: Reverses player horizontal travel direction
+    TimeWarpTrigger,         // 1935: Changes simulation timeWarp factor
+    GravityTrigger,          // 2066: Modifies player gravity multiplier (gravityMod)
+    ScaleTrigger,            // 2067: Scales objects (and/or offsets around center group)
+    InstantCollisionTrigger, // 3609: One-shot collision test branching True/False groups
 };
 
 // Exact Cocos2d-x / Geometry Dash EasingType enum (0..18)
@@ -214,16 +224,95 @@ struct FollowPlayerYTriggerData {
     float maxSpeed = 0.0f; // key 105 (m_followYMaxSpeed, 0 = unlimited)
 };
 
+// Exact TeleportPortalObject data (0x1406543f0, IDs 747, 2902, 3027)
+struct TeleportData {
+    int targetGroupId = 0;           // key 51
+    float yOffset = 0.0f;            // key 54 (classic 747 vertical offset)
+    bool teleportEase = false;       // key 55
+    bool staticForceEnabled = false; // key 345
+    float staticForce = 0.0f;        // key 346
+    bool staticForceAdditive = false;// key 443
+    bool redirectForceEnabled = false; // key 347
+    float redirectForceMin = 0.0f;   // key 348
+    float redirectForceMax = 0.0f;   // key 349
+    float redirectForceMod = 1.0f;   // key 350
+    bool saveOffset = false;         // key 351
+    bool ignoreX = false;            // key 352
+    bool ignoreY = false;            // key 353
+    int gravityMode = 0;             // key 354: 0=keep, 1=normal, 2=upsideDown, 3=toggle
+    bool redirectDash = false;       // key 591
+};
+
+// Exact Follow Trigger data (ID 1347, 0x14064a610)
+struct FollowTriggerData {
+    int targetGroupId = 0; // key 51
+    int centerGroupId = 0; // key 71 (leader group)
+    float duration = 0.5f; // key 10
+    float xMod = 1.0f;     // key 72
+    float yMod = 1.0f;     // key 73
+};
+
+// Exact Touch Trigger data (ID 1595, 0x14064a610)
+struct TouchTriggerData {
+    int targetGroupId = 0; // key 51
+    bool holdMode = false; // key 81
+    int toggleMode = 0;    // key 82: 0=Toggle, 1=ToggleOn, 2=ToggleOff
+    bool dualMode = false; // key 89
+    int playerMode = 0;    // key 198: 0=Both, 1=P1Only, 2=P2Only
+};
+
+// Exact Collision Block (1816), Collision Trigger (1815), Instant Collision (3609) data
+struct CollisionData {
+    int targetGroupId = 0;     // key 51 (True group for 3609)
+    int falseGroupId = 0;      // key 71 (False group for 3609)
+    int blockAId = 0;          // key 80 (m_itemID: Block ID on 1816, Block A on 1815/3609)
+    int blockBId = 0;          // key 95 (m_itemID2: Block B on 1815/3609)
+    bool isDynamicBlock = false; // key 94 (on CollisionBlock 1816)
+    bool triggerOnExit = false;  // key 93 (on CollisionTrigger 1815)
+    bool activateGroup = false;  // key 56
+    bool targetPlayer1 = false;  // key 138 (Player 1 as Block A)
+    bool targetPlayer2 = false;  // key 200 (Player 2 as Block A)
+};
+
+// Exact Gravity Trigger data (ID 2066, 0x14064a610)
+struct GravityTriggerData {
+    float gravityValue = 1.0f;  // key 148 (clamped [0.1, 2.0] or [-2.0, -0.1])
+    bool targetPlayer1 = false; // key 138
+    bool targetPlayer2 = false; // key 200
+};
+
+// Exact Scale Trigger data (ID 2067, TransformTriggerGameObject 0x14065d150)
+struct ScaleTriggerData {
+    int targetGroupId = 0;       // key 51
+    int centerGroupId = 0;       // key 71
+    float duration = 0.5f;       // key 10
+    EasingType easing = EasingType::None; // key 30
+    float easingRate = 2.0f;     // key 85
+    float scaleX = 1.0f;         // key 150
+    float scaleY = 1.0f;         // key 151
+    bool divideX = false;        // key 153
+    bool divideY = false;        // key 154
+    bool onlyMove = false;       // key 133
+    bool relativeRotation = false; // key 452
+    bool relativeScale = false;  // key 577
+};
+
 constexpr bool isTriggerType(ObjectType t) {
     switch (t) {
         case ObjectType::MoveTrigger:
         case ObjectType::ToggleTrigger:
         case ObjectType::SpawnTrigger:
         case ObjectType::RotateTrigger:
+        case ObjectType::FollowTrigger:
+        case ObjectType::TouchTrigger:
         case ObjectType::StopTrigger:
         case ObjectType::FollowPlayerYTrigger:
+        case ObjectType::CollisionTrigger:
         case ObjectType::ReverseTrigger:
         case ObjectType::TimeWarpTrigger:
+        case ObjectType::GravityTrigger:
+        case ObjectType::ScaleTrigger:
+        case ObjectType::InstantCollisionTrigger:
             return true;
         default:
             return false;
@@ -242,6 +331,7 @@ constexpr bool isOrbType(ObjectType t) {
         case ObjectType::GravityDashRing:
         case ObjectType::SpiderOrb:
         case ObjectType::CustomRing:
+        case ObjectType::TeleportOrb:
             return true;
         default:
             return false;
@@ -359,7 +449,7 @@ struct GameObject {
     float dashMaxDuration = 0.0f;
     bool dashStopSlide = false;
 
-    // Trigger data
+    // Trigger & Teleport data
     MoveTriggerData moveTrigger{};
     ToggleTriggerData toggleTrigger{};
     SpawnTriggerData spawnTrigger{};
@@ -367,6 +457,12 @@ struct GameObject {
     StopTriggerData stopTrigger{};
     FollowPlayerYTriggerData followPlayerYTrigger{};
     TimeWarpTriggerData timeWarpTrigger{};
+    TeleportData teleport{};
+    FollowTriggerData followTrigger{};
+    TouchTriggerData touchTrigger{};
+    CollisionData collision{};
+    GravityTriggerData gravityTrigger{};
+    ScaleTriggerData scaleTrigger{};
 
     constexpr bool slopeUphill() const {
         return slopeDir == SlopeDirection::FloorUphill || slopeDir == SlopeDirection::CeilingUphill;

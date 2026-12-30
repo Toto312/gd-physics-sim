@@ -305,6 +305,7 @@ void Player::pushButton(PlayerButton button) {
         statePreJump = stateRingJump;
         touchedRing = false;
         touchedCustomRing = false;
+        touchedTeleportOrb = false;
 
         if (touchingRings.empty()) {
             if (isBall()) {
@@ -417,6 +418,32 @@ void Player::boostPlayer(float velocity) {
     setYVelocity(static_cast<double>(velocity));
 }
 
+void Player::redirectPlayerForce(float rotationDeg, float modifier, float minimum, float maximum) {
+    // Exact implementation of PlayerObject::redirectPlayerForce (0x1404fe0a0)
+    constexpr float kDegToRad = 0.017453292519943295f;
+    float targetRad = rotationDeg * kDegToRad;
+    float vx = isPlatformer ? static_cast<float>(platformerXVelocity) : 0.0f;
+    float vy = static_cast<float>(yVelocity);
+
+    float mag = std::sqrt(vx * vx + vy * vy);
+    float mod = (modifier != 0.0f) ? modifier : 1.0f;
+    float newMag = mag * mod;
+    if (maximum > 0.0f && newMag > maximum) {
+        newMag = maximum;
+    } else if (minimum > 0.0f && newMag < minimum) {
+        newMag = minimum;
+    }
+
+    float nx = std::cos(targetRad) * newMag;
+    float ny = std::sin(targetRad) * newMag;
+    isAccelerating = true;
+    yVelocity = static_cast<double>(ny);
+    if (isPlatformer) {
+        platformerXVelocity = static_cast<double>(nx);
+        affectedByForces = true;
+    }
+}
+
 void Player::ringJump(const GameObject& orb) {
     // Exact implementation of PlayerObject::ringJump (0x1404f6f50)
     if (isDead) {
@@ -426,16 +453,23 @@ void Player::ringJump(const GameObject& orb) {
         return;
     }
     bool isCustom = (orb.type == ObjectType::CustomRing);
+    bool isTeleport = (orb.type == ObjectType::TeleportOrb);
     if (!statePreJump || isDashing || !stateJumpBuffered) {
         return;
     }
-    if (isCustom ? touchedCustomRing : touchedRing) {
-        return;
+    if (isCustom) {
+        if (touchedCustomRing) return;
+    } else if (isTeleport) {
+        if (touchedTeleportOrb) return;
+    } else {
+        if (touchedRing) return;
     }
 
     usedRings.insert(orb.id);
     if (isCustom) {
         touchedCustomRing = true;
+    } else if (isTeleport) {
+        touchedTeleportOrb = true;
     } else {
         touchedRing = true;
         ringJumpedSincePress = true;
@@ -451,6 +485,13 @@ void Player::ringJump(const GameObject& orb) {
     // Custom / Toggle Orb (ID 1594, 0x1404f71b0)
     if (isCustom) {
         pendingCustomRings.push_back(&orb);
+        stateRingJump = false;
+        return;
+    }
+
+    // Teleport Orb (ID 3027, 0x1404f71e0)
+    if (isTeleport) {
+        pendingTeleportOrbs.push_back(&orb);
         stateRingJump = false;
         return;
     }

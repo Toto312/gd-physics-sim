@@ -13,13 +13,23 @@ struct Level {
     float maxGameplayY = 2000.0f;
     Speed startSpeed = Speed::Normal;
     GameMode startMode = GameMode::Cube;
-    bool isPlatformer = false;
-    bool startMini = false;
-    bool startUpsideDown = false;
-    bool startDual = false;
-    bool twoPlayerMode = false;
+    bool isPlatformer = false;       // kA22
+    bool startMini = false;          // kA3
+    bool startUpsideDown = false;    // kA11
+    bool startDual = false;          // kA8
+    bool twoPlayerMode = false;      // kA10
     bool unlinkDualGravity = false;
-    bool fixRadiusCollision = true; // 2.2 LevelSettingsObject::m_fixRadiusCollision (0x140318cd0)
+    bool reverseGameplay = false;    // kA20
+    bool allowMultiRotation = false; // kA27
+    bool enablePlayerSqueeze = false;// kA31
+    bool fixGravityBug = false;      // kA32
+    bool fixNegativeScale = false;   // kA33
+    bool fixRobotJump = false;       // kA34
+    bool dynamicLevelHeight = false; // kA37
+    bool fixRadiusCollision = true;  // kA39 (default true for synthetic levels; loader sets from kA39 when header present)
+    bool allowStaticRotate = false;  // kA41
+    bool decreaseBoostSlide = false; // kA45
+    bool startFreeMode = false;      // kA49
 };
 
 struct TickSnapshot {
@@ -87,6 +97,60 @@ struct ActiveFollowPlayerYAction {
     std::vector<int> sourceGroups;
 };
 
+struct ActiveFollowAction {
+    int targetGroupId = 0;
+    int centerGroupId = 0;
+    float duration = 0.0f;
+    float xMod = 0.0f;
+    float yMod = 0.0f;
+
+    double elapsed = 0.0;
+    float prevCenterX = 0.0f;
+    float prevCenterY = 0.0f;
+    bool hasPrev = false;
+    bool finished = false;
+    std::vector<int> sourceGroups;
+};
+
+struct ActiveTouchAction {
+    int targetGroupId = 0;
+    bool holdMode = false;
+    int toggleMode = 0; // 0=Toggle, 1=ToggleOn, 2=ToggleOff
+    bool dualMode = false;
+    int playerMode = 0; // 0=Both, 1=P1Only, 2=P2Only
+    std::vector<int> sourceGroups;
+};
+
+struct ActiveCollisionWatcher {
+    int targetGroupId = 0;
+    int blockAId = 0;
+    int blockBId = 0;
+    bool activateGroup = false;
+    bool triggerOnExit = false;
+    bool targetPlayer1 = false;
+    bool targetPlayer2 = false;
+    bool wasColliding = false;
+    std::vector<int> sourceGroups;
+};
+
+struct ActiveScaleAction {
+    int targetGroupId = 0;
+    int centerGroupId = 0;
+    float targetScaleX = 1.0f;
+    float targetScaleY = 1.0f;
+    float duration = 0.0f;
+    EasingType easing = EasingType::None;
+    float easingRate = 2.0f;
+    bool onlyMove = false;
+    bool relativeRotation = false;
+
+    double elapsed = 0.0;
+    double prevScaleX = 1.0;
+    double prevScaleY = 1.0;
+    bool finished = false;
+    std::vector<int> sourceGroups;
+};
+
 struct PendingSpawnAction {
     int targetGroupId = 0;
     double remainingDelay = 0.0;
@@ -98,6 +162,9 @@ struct DynamicObjectState {
     size_t index = 0;
     Vec2 position{};
     Vec2 lastPosition{};
+    float width = 30.0f;
+    float height = 30.0f;
+    float objectRadius = 0.0f;
     float rotationDeg = 0.0f;
     bool useOrientedBox = false;
 };
@@ -130,8 +197,14 @@ struct SimulationState {
     std::vector<ActiveMoveAction> activeMoves;
     std::vector<ActiveRotateAction> activeRotates;
     std::vector<ActiveFollowPlayerYAction> activeFollowPlayerY;
+    std::vector<ActiveFollowAction> activeFollows;
+    std::vector<ActiveTouchAction> activeTouchActions;
+    std::vector<ActiveCollisionWatcher> activeCollisionWatchers;
+    std::vector<ActiveScaleAction> activeScales;
     std::vector<PendingSpawnAction> pendingSpawns;
     std::unordered_set<int> triggeredIds;
+    std::unordered_set<int> toggledOffGroups;
+    bool dualTouchTriggerActive = false;
 
     std::vector<DynamicObjectState> dynamicObjects;
     std::vector<size_t> dirtyLastPosIndices;
@@ -195,14 +268,27 @@ private:
     void activateTrigger(const GameObject& trigger);
     void triggerMoveCommand(const GameObject& trigger);
     void triggerToggleCommand(const GameObject& trigger);
+    void toggleGroup(int groupId, bool activate);
+    void toggleGroupTriggered(int groupId, bool activate);
     void triggerSpawnCommand(const GameObject& trigger);
     void triggerRotateCommand(const GameObject& trigger);
+    void triggerFollowCommand(const GameObject& trigger);
+    void triggerTouchCommand(const GameObject& trigger);
     void triggerStopCommand(const GameObject& trigger);
     void triggerFollowPlayerYCommand(const GameObject& trigger);
+    void triggerCollisionCommand(const GameObject& trigger);
+    void triggerInstantCollisionCommand(const GameObject& trigger);
+    void triggerGravityCommand(const GameObject& trigger);
+    void triggerScaleCommand(const GameObject& trigger);
+    void teleportPlayer(Player& p, const GameObject& portal);
+    void updateCollisionBlocks();
+    bool checkBlockCollisionPair(int blockAId, int blockBId, bool targetP1, bool targetP2) const;
+    bool collisionObjectsOverlap(const GameObject& a, const GameObject& b) const;
     void executeSpawnGroup(int groupId, int depth = 0);
     void processTriggers(double stepDt);
     void applyGroupMove(int groupId, float dx, float dy);
     void applyGroupRotate(int targetGroupId, int centerGroupId, float deltaDeg, bool lockObjectRotation);
+    void applyGroupScale(int targetGroupId, int centerGroupId, float ratioX, float ratioY, bool onlyMove, bool relativeRotation);
 
     // Spatial hash grid mirroring GJBaseGameLayer::m_nonEffectObjects (100x100u sections)
     static constexpr float kSectionSize = 100.0f;
@@ -219,7 +305,8 @@ private:
     std::vector<GameObject> objects_; // Live mutable copy of level_.objects (updated by Move/Rotate/Toggle)
     std::unordered_map<int64_t, std::vector<size_t>> spatialGrid_; // Static objects per 100x100 section
     std::unordered_map<int, std::vector<size_t>> groupObjects_;    // O(|G|) lookup per group ID
-    std::vector<size_t> dynamicIndices_;                           // Non-trigger objects moved or rotated by triggers
+    std::unordered_map<int, std::vector<size_t>> collisionBlockIds_; // CollisionBlock indices per block ID
+    std::vector<size_t> dynamicIndices_;                           // Non-trigger objects moved, rotated, or scaled by triggers
     std::vector<size_t> movableTriggerIndices_;                    // X-line/spawn triggers moved or rotated by triggers
     std::vector<size_t> xLineTriggerIndices_;                      // Non-touch, non-spawn triggers
     std::vector<size_t> dirtyLastPosIndices_;                      // Objects whose lastPosition needs sync next tick
@@ -232,8 +319,14 @@ private:
     std::vector<ActiveMoveAction> activeMoves_;
     std::vector<ActiveRotateAction> activeRotates_;
     std::vector<ActiveFollowPlayerYAction> activeFollowPlayerY_;
+    std::vector<ActiveFollowAction> activeFollows_;
+    std::vector<ActiveTouchAction> activeTouchActions_;
+    std::vector<ActiveCollisionWatcher> activeCollisionWatchers_;
+    std::vector<ActiveScaleAction> activeScales_;
     std::vector<PendingSpawnAction> pendingSpawns_;
     std::unordered_set<int> triggeredIds_;
+    std::unordered_set<int> toggledOffGroups_;
+    bool dualTouchTriggerActive_ = false;
     Player player_;
     Player player2_;
     bool isDualMode_ = false;
