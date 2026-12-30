@@ -65,13 +65,13 @@ Current test status: **11/11 suites passing** (`cube_physics`, `mechanics_physic
 
 ```bash
 # From a .gmd file or raw GD level string
-./build/gd_replay --level level.gmd --replay macro.gdr2 --offset -1
+./build/gd_replay --level LevelName.gmd --replay LevelNameMacro.gdr2 --offset -1
 
 # Directly from CCLocalLevels.dat (read-only)
-./build/gd_replay --local /path/to/CCLocalLevels.dat "Acu 2" --replay Acu_2.gdr2 --offset -1
+./build/gd_replay --local /path/to/CCLocalLevels.dat "LevelName" --replay LevelName.gdr2 --offset -1
 
 # Tick-by-tick comparison against a real GD physics trace
-./build/gd_replay --local /path/to/CCLocalLevels.dat "Acu 2" --replay Acu_2.gdr2 \
+./build/gd_replay --local /path/to/CCLocalLevels.dat "LevelName" --replay LevelName.gdr2 \
   --compare gd_physics_trace.csv --auto-align --tol 0.01
 ```
 
@@ -82,8 +82,8 @@ Options: `--ticks N`, `--offset K`, `--auto-align`, `--compare <trace.csv>`, `--
 Computes the exact survival window (in ticks and milliseconds) for every press (and optionally release) in parallel across CPU threads, detects frame-perfects, and can automatically re-center a macro inside each safe window:
 
 ```bash
-./build/gd_click_windows --local /path/to/CCLocalLevels.dat "Acu 2" \
-  --replay Acu_2.gdr2 --offset -1 --releases --csv acu2_windows.csv
+./build/gd_click_windows --local /path/to/CCLocalLevels.dat "LevelName" \
+  --replay LevelNameMacro.gdr2 --offset -1 --releases --csv macro_windows.csv
 ```
 
 Options: `--max-search N`, `--lookahead N`, `--releases`, `--shift-pair`, `--recenter`, `--export-centered <out.gdr2>`, `--csv <out.csv>`.
@@ -91,17 +91,3 @@ Options: `--max-search N`, `--lookahead N`, `--releases`, `--shift-pair`, `--rec
 ### 3. SDL2 Visualizer (`gd_visualizer`)
 
 Lets you inspect loaded levels, hitboxes, and simulated trajectories in real time using SDL2.
-
-## Real-Level Validation
-
-| Level | Replay | Result |
-| :--- | :--- | :--- |
-| **Acu 2** (2.1 Extreme Demon, 8,640 physics objs) | `Acu_2.gdr2` (429 inputs) | **COMPLETED 100%** (18,606 ticks) |
-| **Unnamed 7** (2.2) | `Unnamed_7.gdr2` | **COMPLETED 100%** (2,793 ticks) |
-| **Unnamed 6** (2.2 Ship) | `Unnamed_6.gdr2` | **COMPLETED 100%** (1,013 ticks) |
-| **Unnamed 5** (2.2 Wave) | `Unnamed_5.gdr2` | **COMPLETED 100%** (1,221 ticks) |
-| **Unnamed 4** (2.2 Cube) | `Unnamed_4.gdr2` | **COMPLETED 100%** (1,175 ticks) |
-| **Bloodbath 2** (1.9/2.1 Extreme Demon) | `bloodbath.gdr2` (1,737 inputs) | Reaches **38.4%** (11,212 ticks); clips saw `1735` by ~0.145 u |
-
-Heavy Extreme Demons such as **GRIEF 2** (189k objs / 30,303 physics), **Aeternus 2** (80k objs), **The Hell World 2** (75k objs), and **Tartarus 2** (43k objs) load and simulate in `< 5 ms`.
-
